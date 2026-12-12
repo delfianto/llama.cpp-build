@@ -1,6 +1,6 @@
 # llama.cpp packages for Arch Linux
 
-Build native Arch Linux packages for upstream llama.cpp with an AMD Zen 5 CPU backend and an NVIDIA CUDA backend. The recipe tracks upstream `master` and produces three packages: `ggml-git`, `ggml-cuda-git`, and `llama.cpp-git`.
+Build native Arch Linux packages for llama.cpp with an AMD Zen 5 CPU backend and an NVIDIA CUDA backend. The recipe tracks upstream `master`, applies the local patch series, and produces three packages: `ggml-git`, `ggml-cuda-git`, and `llama.cpp-git`.
 
 The default profile targets AMD Zen 5 processors such as the Ryzen 9 9950X and NVIDIA GPUs with compute capability 8.6, 8.9, or 12.0, including the RTX 3060, RTX 4080, and RTX 50 series. Run the build commands from the repository root as your normal user.
 
@@ -67,7 +67,7 @@ just install all
 just install llama
 ```
 
-Both fetch and build current upstream HEAD before invoking `sudo pacman -U`. To install an existing build, use `just list` for the exact archive paths under `arch/pkg/` and pass the matching split packages to `sudo pacman -U`. The packages conflict with separately packaged `llama.cpp`/`ggml` variants they replace, including `ggml-cuda` and `ggml-vulkan`.
+Both fetch and build current upstream HEAD before invoking `sudo pacman -U`. To install an existing build, use `just list` for the exact archive paths under `arch/pkg/` and pass the matching split packages to `sudo pacman -U`. The custom packages conflict with the corresponding Arch and CachyOS packages `ggml`, `ggml-cuda`, and `llama-cpp`.
 
 Installation does not restart an existing server. A process already running can retain its old loaded binaries and libraries until restarted.
 
@@ -162,6 +162,6 @@ just clean
 
 This removes the build tree, staging, and finished archives. The upstream Git mirror stays in `arch/src/`. Preserve any package you need for rollback before cleaning.
 
-## Experimental patches
+## Package patch series
 
-The [patch directory](patch/README.md) contains experimental ports, their upstream revisions, and test results. The package recipes track unpatched upstream HEAD.
+The [patch directory](patch/README.md) contains the local patches, their upstream revisions, and test results. `prepare()` in `arch/PKGBUILD` applies the `_patches` array in order and stops the build if a patch fails. The patch entries in `arch/` link to the files in `patch/` so makepkg can validate and include them as local sources. When updating the series, run `updpkgsums` from `arch/`, then `just srcinfo` from the repository root.

@@ -1,6 +1,6 @@
 # Experimental patches
 
-Audit date: 2026-12-12. Source baseline: [llama.cpp master at `e3473aa`](https://github.com/ggml-org/llama.cpp/commit/e3473aa5c01f53482aaa1bb5174e26673faf2ccf). Target: Ryzen 9 9950X, RTX 3060 (SM 86, 12 GB), RTX 4080 (SM 89, 16 GB), Arch Linux. The [package build profile](../arch/build-config.sh) also emits SM 120 code. Experimental patches are outside the normal package build.
+Audit date: 2026-12-12. Source baseline: [llama.cpp master at `e3473aa`](https://github.com/ggml-org/llama.cpp/commit/e3473aa5c01f53482aaa1bb5174e26673faf2ccf). Target: Ryzen 9 9950X, RTX 3060 (SM 86, 12 GB), RTX 4080 (SM 89, 16 GB), Arch Linux. The [package build profile](../arch/build-config.sh) also emits SM 120 code. [PKGBUILD](../arch/PKGBUILD) applies FlashAlign followed by the eleven patches in the local correctness trial.
 
 Name local patches after the feature, such as `flashalign.patch`. Record the upstream base, source PR or fork revision, and local verification next to each one. The checks below use each PR's full diff against the same clean upstream tree. **Applies** means a Git apply check passed. All community performance figures below came from the PR or fork authors. See the local trial for workstation build and inference results.
 

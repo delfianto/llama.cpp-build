@@ -5,9 +5,9 @@ pkgname=(
     ggml-cuda-git
     llama.cpp-git
 )
-pkgver=1797091070.5b65817
-pkgrel=2
-pkgdesc='Upstream llama.cpp HEAD split packages for Ryzen 9950X and RTX 3000+ CUDA (SM 86/89/120+)'
+pkgver=1797092597.e73bdeb
+pkgrel=1
+pkgdesc='Patched llama.cpp HEAD split packages for Ryzen 9950X and RTX 3000+ CUDA (SM 86/89/120+)'
 arch=(x86_64)
 url='https://github.com/ggml-org/llama.cpp'
 license=(MIT)
@@ -15,12 +15,56 @@ groups=(tc)
 makedepends=(cmake git ninja cuda nccl openssl)
 # The profile controls optimization and LTO, regardless of makepkg.conf defaults.
 options=(!buildflags !lto !debug)
+
+# Keep this order in sync with the patch series documented in patch/README.md.
+_patches=(
+    flashalign.patch
+    mtp-reset.patch
+    gemma-tool-json.patch
+    dflash-vision.patch
+    multimodal-prompt-cache.patch
+    json-schema-grammar.patch
+    swa-cache-rollback.patch
+    swa-slot-restore.patch
+    responses-tool-completion.patch
+    ngram-cache-bounds.patch
+    recurrent-checkpoints.patch
+    shared-draft-buffers.patch
+)
+_flashalign_source='https://raw.githubusercontent.com/Aevonix/FlashAlign/91ac473433d51372ccb44b5cbedfba8a5c511487/engines/llamacpp'
 source=('llama.cpp-git::git+https://github.com/ggml-org/llama.cpp.git#branch=master'
-        build-config.sh llama.cpp.conf llama.cpp.service)
+        build-config.sh llama.cpp.conf llama.cpp.service
+        "${_patches[@]}"
+        "flashalign-LICENSE::${_flashalign_source}/LICENSE"
+        "flashalign-NOTICE.md::${_flashalign_source}/NOTICE.md")
 sha256sums=('SKIP'
             '249ff10100c5dd4651ccb0dee7cea6a1b539bcd69f6515780aaa71fbe337cff8'
             '53fa70cfe40cb8a3ca432590e4f76561df0f129a31b121c9b4b34af0da7c4d87'
-            '0377d08a07bda056785981d3352ccd2dbc0387c4836f91fb73e6b790d836620d')
+            '0377d08a07bda056785981d3352ccd2dbc0387c4836f91fb73e6b790d836620d'
+            '5176487d820581792fe6c642748910ebaa7efaf14c987819b984d622a0eba36a'
+            '455b6a5715095ebf58866b0a325c9722b59cc1fcfd531d4147d87440b60148a5'
+            'ef70301f615dfa9eecd3672dcf4b8d00075283f8760741027286c3f7cdb335d0'
+            'e604657d48e648d88adbce7790e62393678561741e7379326330115e1e403da4'
+            '3777ef82af41870a4007b647039439cc4be76e1524775548e9fa141df52604c3'
+            '4ae388ae1464f11e3aa14770da3fcbe6ab1c6fb4344c164239c0c4b4f3e6b881'
+            '37b20d0cbdf198eecc714b8a1a6aedb9041d781fc97a1328b7db854ada5380e5'
+            '8ed852453a4b7d3531f157522e85a036c28cf12430dd2a673eaf8d425ca7588a'
+            '4ef1540ac7c6ea1c349538d8667a6d0e913957927859e09e297dd394f89888f3'
+            '3b39c498f81b043151bdcbbeed3bee949877d4560e83f3df44e580b595ef6533'
+            '094031b85fee138eb4a38bd2f07a521bea7f69b795393b4d71c7d44b88d38085'
+            '9ffb59a6101e79362e214e55580ad2194002427c4ab6f4d0febabb4b459ef8c4'
+            '0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0'
+            'c8a365bb3b0f9da0a3269abbe62f924a23628a11409e2b6f8d0aee006f5d7a7a')
+
+prepare() {
+    cd "$srcdir/llama.cpp-git"
+    local patch
+    for patch in "${_patches[@]}"; do
+        printf 'Applying %s\n' "$patch"
+        # Track added files so makepkg's next checkout resets the whole series.
+        git apply --index "$srcdir/$patch" || return 1
+    done
+}
 
 pkgver() {
     cd llama.cpp-git
@@ -36,12 +80,11 @@ build() {
 }
 
 package_ggml-git() {
-    pkgdesc='Upstream ggml + CPU backend (HEAD) for Ryzen 9950X'
+    pkgdesc='Patched ggml + CPU backend (HEAD) for Ryzen 9950X'
     depends=(gcc-libs glibc)
     optdepends=('ggml-cuda-git: RTX 3000+ CUDA GPU backend')
-    provides=(ggml ggml-cpu libggml.so libggml-base.so ggml-znver5)
-    conflicts=(ggml ggml-cpu libggml ggml-znver5)
-    replaces=(ggml-znver5)
+    provides=(ggml ggml-cpu)
+    conflicts=(ggml)
 
     install -dm755 "$pkgdir/usr/lib/ggml" "$pkgdir/usr/include" "$pkgdir/usr/lib/cmake"
     cp -a "$srcdir/stage/usr/lib"/libggml.so* "$pkgdir/usr/lib/"
@@ -55,9 +98,8 @@ package_ggml-git() {
 package_ggml-cuda-git() {
     pkgdesc='Upstream ggml RTX 3000+ CUDA backend (HEAD, SM 86/89/120+) for Ryzen 9950X'
     depends=(ggml-git cuda gcc-libs glibc nccl)
-    provides=(ggml-cuda ggml-cuda-znver5)
-    conflicts=(ggml-cuda ggml-cuda-znver5)
-    replaces=(ggml-cuda-znver5)
+    provides=(ggml-cuda)
+    conflicts=(ggml-cuda)
 
     install -dm755 "$pkgdir/usr/lib/ggml"
     cp -a "$srcdir/stage/usr/lib/ggml"/libggml-cuda.so* "$pkgdir/usr/lib/ggml/"
@@ -65,15 +107,15 @@ package_ggml-cuda-git() {
 }
 
 package_llama.cpp-git() {
-    pkgdesc='Upstream llama.cpp HEAD for Ryzen 9950X, including multimodal tools'
+    pkgdesc='Patched llama.cpp HEAD for Ryzen 9950X, including multimodal tools'
+    license=(MIT AGPL-3.0-only)
     depends=(ggml-git gcc-libs glibc openssl)
     optdepends=(
         'ggml-cuda-git: RTX 3000+ CUDA GPU backend'
         'ffmpeg: video input in multimodal tools'
     )
-    provides=(llama.cpp llama-cpp libllama.so llama.cpp-cuda-git)
-    conflicts=(llama.cpp llama.cpp-cuda llama-cpp llama-cpp-git llama.cpp-cuda-git)
-    replaces=(llama.cpp-cuda-git)
+    provides=(llama-cpp)
+    conflicts=(llama-cpp)
     backup=(etc/conf.d/llama.cpp)
 
     install -dm755 "$pkgdir/usr/lib/cmake" "$pkgdir/usr/lib/pkgconfig" "$pkgdir/usr/include"
@@ -84,6 +126,7 @@ package_llama.cpp-git() {
     cp -a "$srcdir/stage/usr/lib/cmake/llama" "$pkgdir/usr/lib/cmake/"
     cp -a "$srcdir/stage/usr/lib/pkgconfig/llama.pc" "$pkgdir/usr/lib/pkgconfig/"
     install -Dm644 "$srcdir/llama.cpp-git/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -m644 "$srcdir/flashalign-LICENSE" "$srcdir/flashalign-NOTICE.md" "$pkgdir/usr/share/licenses/$pkgname/"
     install -Dm644 "$srcdir/llama.cpp.conf" "$pkgdir/etc/conf.d/llama.cpp"
     install -Dm644 "$srcdir/llama.cpp.service" "$pkgdir/usr/lib/systemd/system/llama.cpp.service"
 }
