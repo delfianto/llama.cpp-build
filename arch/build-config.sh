@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Shared by makepkg and Docker. Targets Ryzen 9950X (Zen 5) and RTX 3000+ GPUs.
+# Targets Ryzen 9950X (Zen 5) and RTX 3000+ GPUs.
 set -euo pipefail
-cmake -S "$1" -B "$2" -G Ninja \
+source_dir=$(realpath -- "$1")
+# Keep paths in diagnostics relative to the llama.cpp checkout.
+source_prefix_map="-ffile-prefix-map=$source_dir=."
+cmake -S "$source_dir" -B "$2" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_C_COMPILER=gcc \
     -DCMAKE_CXX_COMPILER=g++ \
     -DCMAKE_CUDA_HOST_COMPILER=g++ \
-    -DCMAKE_C_FLAGS="-O3 -march=znver5 -mtune=znver5 -mprefer-vector-width=512" \
-    -DCMAKE_CXX_FLAGS="-O3 -march=znver5 -mtune=znver5 -mprefer-vector-width=512" \
-    -DCMAKE_CUDA_FLAGS="-Xcompiler=-march=znver5,-mtune=znver5,-mprefer-vector-width=512" \
+    -DCMAKE_C_FLAGS="-O3 -march=znver5 -mtune=znver5 -mprefer-vector-width=512 \"$source_prefix_map\"" \
+    -DCMAKE_CXX_FLAGS="-O3 -march=znver5 -mtune=znver5 -mprefer-vector-width=512 \"$source_prefix_map\"" \
+    -DCMAKE_CUDA_FLAGS="-Xcompiler=-march=znver5,-mtune=znver5,-mprefer-vector-width=512 -Xcompiler=\"$source_prefix_map\"" \
     '-DCMAKE_CUDA_ARCHITECTURES=86-real;89-real;120' \
     -DBUILD_SHARED_LIBS=ON \
     -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \

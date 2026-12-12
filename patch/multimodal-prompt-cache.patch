@@ -1,0 +1,223 @@
+diff --git a/tools/server/README.md b/tools/server/README.md
+index afa448b8a736..1190498abd06 100644
+--- a/tools/server/README.md
++++ b/tools/server/README.md
+@@ -539,7 +539,7 @@ By default, this value is set to `0`, meaning no tokens are kept. Use `-1` to re
+ 
+ `n_cmpl`: Number of completions to generate from the current prompt. If input has multiple prompts, the output will have N prompts times `n_cmpl` entries.
+ 
+-`n_cache_reuse`: Min chunk size to attempt reusing from the cache via KV shifting. For more info, see `--cache-reuse` arg. Default: `0`, which is disabled.
++`n_cache_reuse`: Min chunk size to attempt reusing from the cache via KV shifting. For more info, see `--cache-reuse` arg. Default: `0`, which is disabled. With a multimodal projector loaded, chunks are reused only when neither the cached nor the new prompt contains media.
+ 
+ `stream`: Allows receiving each predicted token in real-time instead of waiting for the completion to finish (uses a different response format). To enable this, set to `true`.
+ 
+diff --git a/tools/server/server-common.cpp b/tools/server/server-common.cpp
+index 311eb4f12fb4..5bb045fbf121 100644
+--- a/tools/server/server-common.cpp
++++ b/tools/server/server-common.cpp
+@@ -770,7 +770,7 @@ llama_tokens server_tokens::get_text_tokens() const {
+ }
+ 
+ void server_tokens::set_token(llama_pos pos, llama_token id) {
+-    GGML_ASSERT(!has_mtmd); // only allow this if mtmd is disabled
++    GGML_ASSERT(!has_media());  // media chunks occupy several tokens, they cannot be moved token by token
+     tokens[pos] = id;
+ }
+ 
+diff --git a/tools/server/server-common.h b/tools/server/server-common.h
+index 01bf12e61ed2..db48c7e722e0 100644
+--- a/tools/server/server-common.h
++++ b/tools/server/server-common.h
+@@ -196,6 +196,9 @@ struct server_tokens {
+     llama_token operator[](size_t index) { return tokens[index]; }
+     const llama_token& operator[](size_t index) const { return tokens[index]; }
+ 
++    // true if any media chunk is present (has_mtmd only says that the server has a multimodal projector)
++    bool has_media() const { return !map_idx_to_media.empty(); }
++
+     server_tokens(mtmd::input_chunks & mtmd_chunks, bool has_mtmd);
+     server_tokens(const llama_tokens & tokens, bool has_mtmd);
+ 
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 48f1e93a21b3..be8e9e40c063 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1407,8 +1407,7 @@ struct server_context_impl {
+             }
+ 
+             if (params_base.n_cache_reuse) {
+-                params_base.n_cache_reuse = 0;
+-                SRV_WRN("%s\n", "cache_reuse is not supported by multimodal, it will be disabled");
++                SRV_INF("%s\n", "cache_reuse with multimodal: enabled for prompts without media");
+             }
+         }
+ 
+@@ -4122,26 +4121,25 @@ struct server_context_impl {
+ 
+                                 const auto n_cache_reuse = slot.task->params.n_cache_reuse;
+ 
+-                                const bool can_cache_reuse =
+-                                    llama_memory_can_shift(llama_get_memory(ctx_tgt)) &&
+-                                    !slot.prompt.tokens.has_mtmd;
++                                const bool can_shift = llama_memory_can_shift(llama_get_memory(ctx_tgt));
++
++                                // media chunks cannot be shifted: reuse only when neither prompt has media
++                                const bool has_media = slot.prompt.tokens.has_media() || input_tokens.has_media();
++
++                                const bool can_cache_reuse = can_shift && !has_media;
+ 
+                                 if (!can_cache_reuse && n_cache_reuse > 0) {
+-                                    SLT_WRN(slot, "cache reuse is not supported - ignoring n_cache_reuse = %d\n", n_cache_reuse);
++                                    SLT_WRN(slot, "cache reuse is not supported%s - ignoring n_cache_reuse = %d\n",
++                                            has_media ? " for prompts with media" : "", n_cache_reuse);
+                                 }
+ 
+                                 // reuse chunks from the cached prompt by shifting their KV cache in the new position
+                                 if (can_cache_reuse && n_cache_reuse > 0) {
+-                                    GGML_ASSERT(!slot.prompt.tokens.has_mtmd);
++                                    GGML_ASSERT(!slot.prompt.tokens.has_media());
+ 
+                                     size_t head_c = n_past; // cache
+                                     size_t head_p = n_past; // current prompt
+ 
+-                                    if (mctx) {
+-                                        // we should never reach this
+-                                        GGML_ABORT("not supported by multimodal");
+-                                    }
+-
+                                     SLT_DBG(slot, "trying to reuse chunks with size > %d, n_past = %d\n", n_cache_reuse, n_past);
+ 
+                                     while (head_c < slot.prompt.tokens.size() &&
+@@ -4150,7 +4148,8 @@ struct server_context_impl {
+                                         size_t n_match = 0;
+                                         while (head_c + n_match < slot.prompt.tokens.size() &&
+                                                head_p + n_match < input_tokens.size()       &&
+-                                               slot.prompt.tokens[head_c + n_match] == input_tokens[head_p + n_match]) {
++                                               slot.prompt.tokens[head_c + n_match] == input_tokens[head_p + n_match] &&
++                                               input_tokens[head_p + n_match] != LLAMA_TOKEN_NULL) {
+                                             n_match++;
+                                         }
+ 
+diff --git a/tools/server/tests/unit/test_cache_reuse_mtmd.py b/tools/server/tests/unit/test_cache_reuse_mtmd.py
+new file mode 100644
+index 000000000000..7c62b29e2459
+--- /dev/null
++++ b/tools/server/tests/unit/test_cache_reuse_mtmd.py
+@@ -0,0 +1,96 @@
++import pytest
++from utils import *
++import base64
++import requests
++
++server: ServerProcess
++
++IMG_URL = "https://huggingface.co/ggml-org/tinygemma3-GGUF/resolve/main/test/11_truck.png"
++
++JSON_MULTIMODAL_KEY = "multimodal_data"
++JSON_PROMPT_STRING_KEY = "prompt_string"
++
++# three distinct parts; each one is well above the reuse chunk size (32 tokens)
++HEAD = "The quick brown fox jumps over the lazy dog near the river bank. " * 4
++MIDDLE = "Seven silver spoons were found under the old wooden table in the kitchen. " * 4
++TAIL = "A small red boat sailed across the calm blue lake at dawn, carrying three fishermen. " * 4
++
++
++@pytest.fixture(autouse=True)
++def create_server():
++    global server
++    os.environ['LLAMA_MEDIA_MARKER'] = '<__media__>'
++    server = ServerPreset.tinygemma3()
++    server.n_slots = 1
++    server.swa_full = True # iSWA memory can only be shifted with a full-size SWA cache
++
++
++def complete(prompt):
++    res = server.make_request("POST", "/completion", data={
++        "prompt": prompt,
++        "temperature": 0.0,
++        "top_k": 1,
++        "seed": 42,
++        "cache_prompt": True,
++    })
++    assert res.status_code == 200
++    return res.body
++
++
++def n_tokens(text: str) -> int:
++    res = server.make_request("POST", "/tokenize", data={"content": text})
++    assert res.status_code == 200
++    return len(res.body["tokens"])
++
++
++def run_edit(cache_reuse: int, no_mmproj: bool = False):
++    # prompt A, then B = A without its middle part; returns the result of B and the token count of TAIL
++    global server
++    server.cache_reuse = cache_reuse
++    server.no_mmproj = no_mmproj
++    server.start()
++    n_tail = n_tokens(TAIL)
++    complete(HEAD + MIDDLE + TAIL)
++    res = complete(HEAD + TAIL)
++    server.stop()
++    return res, n_tail
++
++
++def test_cache_reuse_text_prompt_with_mmproj():
++    ref, n_tail = run_edit(cache_reuse=0)
++    res, _ = run_edit(cache_reuse=32)
++    txt, _ = run_edit(cache_reuse=32, no_mmproj=True)
++
++    # without reuse, TAIL is evaluated again after the removed MIDDLE; with reuse, its KV cells are shifted
++    assert ref["timings"]["prompt_n"] >= n_tail
++    assert res["timings"]["prompt_n"] < n_tail
++
++    # with a projector loaded, a text prompt is reused exactly as on a text-only server
++    # (shifted KV is not bit-identical to a fresh prefill, so the reference also uses reuse)
++    assert res["timings"]["prompt_n"] == txt["timings"]["prompt_n"]
++    assert res["content"] == txt["content"]
++
++
++def test_cache_reuse_skipped_for_media_prompt():
++    global server
++    server.cache_reuse = 32
++    server.start()
++    img = base64.b64encode(requests.get(IMG_URL).content).decode("utf-8")
++    res = server.make_request("POST", "/completion", data={
++        "prompt": {
++            JSON_PROMPT_STRING_KEY: HEAD + "<__media__>" + MIDDLE + TAIL,
++            JSON_MULTIMODAL_KEY: [img],
++        },
++        "temperature": 0.0,
++        "top_k": 1,
++        "cache_prompt": True,
++    })
++    assert res.status_code == 200
++
++    # the cached prompt has media: nothing after it is reused, the text prompt is evaluated from the end of HEAD
++    res = complete(HEAD + MIDDLE + TAIL)
++    assert res["timings"]["prompt_n"] > n_tokens(TAIL)
++
++    # the media is gone from the cache: the next text prompt reuses TAIL again
++    res = complete(HEAD + TAIL)
++    assert res["timings"]["prompt_n"] < n_tokens(TAIL)
+diff --git a/tools/server/tests/utils.py b/tools/server/tests/utils.py
+index 0ca49192a477..6ca458cc9900 100644
+--- a/tools/server/tests/utils.py
++++ b/tools/server/tests/utils.py
+@@ -89,6 +89,7 @@ class ServerProcess:
+     server_metrics: bool | None = False
+     kv_unified: bool | None = False
+     swa_full: bool | None = False
++    cache_reuse: int | None = None
+     server_slots: bool | None = False
+     pooling: str | None = None
+     api_key: str | None = None
+@@ -215,6 +216,8 @@ def start(self, timeout_seconds: int = DEFAULT_HTTP_TIMEOUT) -> None:
+             server_args.append("--kv-unified")
+         if self.swa_full:
+             server_args.append("--swa-full")
++        if self.cache_reuse is not None:
++            server_args.extend(["--cache-reuse", self.cache_reuse])
+         if self.server_slots:
+             server_args.append("--slots")
+         else:

@@ -1,0 +1,216 @@
+diff --git a/src/llama-memory-hybrid.cpp b/src/llama-memory-hybrid.cpp
+index a93e256b05a7..990ca90f211d 100644
+--- a/src/llama-memory-hybrid.cpp
++++ b/src/llama-memory-hybrid.cpp
+@@ -173,7 +173,9 @@ void llama_memory_hybrid::seq_div(llama_seq_id seq_id, llama_pos p0, llama_pos p
+ }
+ 
+ llama_pos llama_memory_hybrid::seq_pos_min(llama_seq_id seq_id) const {
+-    // the min of the total cache is the max of the two caches' min values
++    // the min of the total cache is the max of the two caches' min values.
++    // the recurrent state is valid only at its latest position, so the combined min must
++    // not report positions that the recurrent state cannot serve
+     return std::max(mem_attn->seq_pos_min(seq_id), mem_recr->seq_pos_min(seq_id));
+ }
+ 
+diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
+index 0af05571cc1a..a65cdef2fa68 100644
+--- a/src/llama-memory-recurrent.cpp
++++ b/src/llama-memory-recurrent.cpp
+@@ -256,6 +256,10 @@ bool llama_memory_recurrent::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos
+                     cell.pos = p0 - 1;
+                     return true;
+                 }
++                // cannot roll back beyond the available snapshots - the caller has to
++                // restore a checkpoint or reprocess the sequence
++                LLAMA_LOG_DEBUG("%s: cannot roll back recurrent state of seq %d by %d tokens (n_rs_seq = %u)\n",
++                        __func__, (int) seq_id, (int) rollback, n_rs_seq);
+                 return false;
+             }
+             // invalidate tails which will be cleared
+diff --git a/tests/test-server-component.cpp b/tests/test-server-component.cpp
+index 0b919bf1b1ef..683f04d91df8 100644
+--- a/tests/test-server-component.cpp
++++ b/tests/test-server-component.cpp
+@@ -361,27 +361,27 @@ static void test_server_prompt_reuse(testing & t) {
+         const auto prompt = make_prompt({{95, 95}, {99, 99}, {105, 105}});
+         const llama_pos pos_min = 109;
+ 
+-        auto res = prompt.get_reuse(110, true, 0, pos_min);
++        auto res = prompt.get_reuse(110, true, 0, pos_min, true);
+         t.assert_true("new tokens after the prompt, no checkpoint", res.ckpt == nullptr);
+         t.assert_equal("new tokens after the prompt, n_past", 110, res.n_past);
+ 
+-        res = prompt.get_reuse(110, false, 0, pos_min);
++        res = prompt.get_reuse(110, false, 0, pos_min, true);
+         t.assert_true("same prompt, last checkpoint", res.ckpt && res.ckpt->pos_max == 105);
+         t.assert_equal("same prompt, n_past", 106, res.n_past);
+         t.assert_equal("same prompt, pos_next", 106, res.pos_next);
+ 
+         // the closest checkpoint before the new tokens is used, the one after them is not
+-        res = prompt.get_reuse(104, true, 0, pos_min);
++        res = prompt.get_reuse(104, true, 0, pos_min, true);
+         t.assert_true("cut at 104, checkpoint", res.ckpt && res.ckpt->pos_max == 99);
+         t.assert_equal("cut at 104, n_past", 100, res.n_past);
+         t.assert_equal("cut at 104, pos_next", 100, res.pos_next);
+ 
+         // the state at 99 already holds the token at 99, it cannot be used to process it again
+-        res = prompt.get_reuse(99, true, 0, pos_min);
++        res = prompt.get_reuse(99, true, 0, pos_min, true);
+         t.assert_true("cut at 99, checkpoint", res.ckpt && res.ckpt->pos_max == 95);
+         t.assert_equal("cut at 99, n_past", 96, res.n_past);
+ 
+-        res = prompt.get_reuse(50, true, 0, pos_min);
++        res = prompt.get_reuse(50, true, 0, pos_min, true);
+         t.assert_true("cut at 50, no checkpoint", res.ckpt == nullptr);
+         t.assert_equal("cut at 50, n_past", 0, res.n_past);
+         t.assert_equal("cut at 50, pos_next", 0, res.pos_next);
+@@ -392,17 +392,17 @@ static void test_server_prompt_reuse(testing & t) {
+         const auto prompt = make_prompt({{92, 99}});
+         const llama_pos pos_min = 102;
+ 
+-        auto res = prompt.get_reuse(110, true, 8, pos_min);
++        auto res = prompt.get_reuse(110, true, 8, pos_min, false);
+         t.assert_true("new tokens after the prompt, no checkpoint", res.ckpt == nullptr);
+         t.assert_equal("new tokens after the prompt, n_past", 110, res.n_past);
+ 
+         // the token at 104 needs the positions 97 to 103, the live state starts too late for a cut at 104
+-        res = prompt.get_reuse(104, true, 8, pos_min);
++        res = prompt.get_reuse(104, true, 8, pos_min, false);
+         t.assert_true("cut at 104, checkpoint", res.ckpt != nullptr);
+         t.assert_equal("cut at 104, n_past", 99, res.n_past);
+         t.assert_equal("cut at 104, pos_next", 99, res.pos_next);
+ 
+-        res = prompt.get_reuse(95, true, 8, pos_min);
++        res = prompt.get_reuse(95, true, 8, pos_min, false);
+         t.assert_true("cut at 95, no checkpoint", res.ckpt == nullptr);
+         t.assert_equal("cut at 95, n_past", 0, res.n_past);
+     });
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 7f00b9b3e63e..8ee2e9de17c2 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -2718,10 +2718,24 @@ struct server_context_impl {
+         return true;
+     }
+ 
++    // whether the memory state is valid only at its exact final position (hybrid/recurrent),
++    // as opposed to a range of positions (SWA)
++    bool ctx_tgt_state_exact() const {
++        return ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL ||
++               ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS;
++    }
++
+     // n_tokens_cur: the number of tokens added to the batch for the current slot
+     void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max) {
+         const int id_task = slot.task->id;
+ 
++        // an equivalent checkpoint already exists (e.g. it was just restored)
++        if (!slot.prompt.checkpoints.empty() &&
++                slot.prompt.checkpoints.back()->n_tokens == slot.prompt.n_tokens() - n_tokens_cur &&
++                slot.prompt.checkpoints.back()->pos_max == pos_max) {
++            return;
++        }
++
+         // the checkpoints of the current task, of the last min-step tokens and the oldest one are kept
+         // before the last min-step tokens, only the newest checkpoint of every min-step span is kept
+         {
+@@ -2779,8 +2793,13 @@ struct server_context_impl {
+         cur.id_task = id_task;
+ 
+         // [TAG_CHECKPOINTS_FIX_POS_MIN]
+-        // TODO: here we incorrectly deterimne that the saved checkpoint data covers the [pos_min, pos_max] range
+-        //       this is not true for SWA models: https://github.com/ggml-org/llama.cpp/pull/24411#issuecomment-4677983225
++        // the state of hybrid/recurrent memory is valid only at its exact final position
++        // TODO: for SWA models the saved range can still claim more than it actually covers:
++        //       https://github.com/ggml-org/llama.cpp/pull/24411#issuecomment-4677983225
++        if (ctx_tgt_state_exact()) {
++            pos_min = pos_max;
++        }
++
+         cur.update_pos(slot.prompt.n_tokens() - n_tokens_cur, pos_min, pos_max);
+ 
+         cur.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+@@ -2790,7 +2809,7 @@ struct server_context_impl {
+ 
+         slot.prompt.checkpoints.push_back(std::move(ckpt));
+ 
+-        SLT_TRC(slot,
++        SLT_INF(slot,
+                 "created context checkpoint %d of %d (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
+                 (int) slot.prompt.checkpoints.size(), params_base.n_ctx_checkpoints, cur.pos_min,
+                 cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
+@@ -4262,7 +4281,7 @@ struct server_context_impl {
+                                     SLT_WRN(slot, "%s\n", st1.str().c_str());
+                                 }
+ 
+-                                auto reuse = slot.prompt.get_reuse(n_past, has_new_tokens, n_swa_reuse, pos_min);
++                                auto reuse = slot.prompt.get_reuse(n_past, has_new_tokens, n_swa_reuse, pos_min, ctx_tgt_state_exact());
+ 
+                                 if (reuse.ckpt) {
+                                     const auto & cur = *reuse.ckpt;
+@@ -4280,12 +4299,12 @@ struct server_context_impl {
+                                         // restore the draft's speculative state
+                                         common_speculative_set_state(spec.get(), slot.id, cur.data_spec);
+ 
+-                                        SLT_TRC(slot, "restored context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", n_past = %d, size = %.3f MiB)\n", cur.pos_min, cur.pos_max, cur.n_tokens, reuse.n_past, (float) cur.size() / 1024 / 1024);
++                                        SLT_INF(slot, "restored context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", n_past = %d, size = %.3f MiB)\n", cur.pos_min, cur.pos_max, cur.n_tokens, reuse.n_past, (float) cur.size() / 1024 / 1024);
+                                     }
+                                 }
+ 
+                                 if (reuse.n_past == 0 && !reuse.ckpt) {
+-                                    SLT_TRC(slot, "forcing full prompt re-processing due to lack of cache data (likely due to SWA or hybrid/recurrent memory, see %s)\n",
++                                    SLT_INF(slot, "forcing full prompt re-processing due to lack of cache data (likely due to SWA or hybrid/recurrent memory, see %s)\n",
+                                             "https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055");
+                                 }
+ 
+@@ -4298,7 +4317,7 @@ struct server_context_impl {
+                                 for (auto it = slot.prompt.checkpoints.begin(); it != slot.prompt.checkpoints.end();) {
+                                     const auto & cur = **it;
+                                     if (cur.pos_max > pos_next || cur.n_tokens > n_prefix) {
+-                                        SLT_TRC(slot, "erased invalidated context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", n_swa = %d, pos_next = %d, size = %.3f MiB)\n", cur.pos_min, cur.pos_max, cur.n_tokens, n_swa, pos_next, (float) cur.size() / 1024 / 1024);
++                                        SLT_INF(slot, "erased invalidated context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", n_swa = %d, pos_next = %d, size = %.3f MiB)\n", cur.pos_min, cur.pos_max, cur.n_tokens, n_swa, pos_next, (float) cur.size() / 1024 / 1024);
+                                         it = slot.prompt.checkpoints.erase(it);
+                                     } else {
+                                         ++it;
+diff --git a/tools/server/server-slot-sched.cpp b/tools/server/server-slot-sched.cpp
+index 526a144c31a4..f6a85829e3e2 100644
+--- a/tools/server/server-slot-sched.cpp
++++ b/tools/server/server-slot-sched.cpp
+@@ -10,7 +10,7 @@
+ // server_prompt
+ //
+ 
+-server_prompt_reuse server_prompt::get_reuse(int32_t n_prefix, bool has_new_tokens, int32_t n_swa, llama_pos pos_min) const {
++server_prompt_reuse server_prompt::get_reuse(int32_t n_prefix, bool has_new_tokens, int32_t n_swa, llama_pos pos_min, bool ckpt_exact) const {
+     server_prompt_reuse res;
+     res.n_past   = n_prefix;
+     res.pos_next = tokens.pos_next(n_prefix);
+@@ -34,6 +34,12 @@ server_prompt_reuse server_prompt::get_reuse(int32_t n_prefix, bool has_new_toke
+             const auto & cur = *ckpt;
+             // guarantee that a checkpoint will result in at least one token being processed [TAG_PROMPT_LOGITS]
+             SRV_TRC("checking checkpoint with [%d, %d] against %d...\n", cur.pos_min, cur.pos_max, pos_min_thold);
++            if (ckpt_exact) {
++                // usable only if the tokens up to and including its position are a prefix of the
++                // new prompt, with at least one token left to process [TAG_PROMPT_LOGITS]. the state
++                // is self-contained, so the SWA slack in pos_min_thold does not apply
++                return cur.pos_max < pos_eval;
++            }
+             // workaround for [TAG_CHECKPOINTS_FIX_POS_MIN]
+             if (cur.pos_max > res.pos_next) {
+                 return false;
+diff --git a/tools/server/server-slot-sched.h b/tools/server/server-slot-sched.h
+index f1be0fe2f54b..a9fe3521c337 100644
+--- a/tools/server/server-slot-sched.h
++++ b/tools/server/server-slot-sched.h
+@@ -49,8 +49,9 @@ struct server_prompt {
+     // has_new_tokens: the new prompt is longer than n_prefix
+     // n_swa: 0 if a state must end right before the next token (no SWA, or recurrent)
+     // pos_min: min position of the live state
++    // ckpt_exact: checkpoints are valid only at their exact pos_max (hybrid/recurrent memory)
+     // n_past == 0 without a checkpoint means that nothing can be reused
+-    server_prompt_reuse get_reuse(int32_t n_prefix, bool has_new_tokens, int32_t n_swa, llama_pos pos_min) const;
++    server_prompt_reuse get_reuse(int32_t n_prefix, bool has_new_tokens, int32_t n_swa, llama_pos pos_min, bool ckpt_exact) const;
+ };
+ 
+ struct server_prompt_data {

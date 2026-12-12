@@ -1,5 +1,10 @@
 # Upstream HEAD, Zen 5, and only the CUDA GPUs installed in this machine.
-mirror := ".cache/llama.cpp-git"
+arch_dir := justfile_directory() / "arch"
+source_dir := arch_dir / "src"
+build_dir := source_dir / "build"
+package_dir := arch_dir / "pkg"
+mirror := source_dir / "llama.cpp-git"
+checkout := build_dir / "llama.cpp-git/src/llama.cpp-git"
 source_url := "https://github.com/ggml-org/llama.cpp.git"
 
 _default:
@@ -9,7 +14,7 @@ _default:
 fetch:
     #!/usr/bin/env bash
     set -euo pipefail
-    mkdir -p .cache
+    mkdir -p "{{ source_dir }}"
     if [[ ! -d "{{ mirror }}" ]]; then
         git clone --bare --depth=1 --single-branch --branch master "{{ source_url }}" "{{ mirror }}"
     fi
@@ -19,37 +24,49 @@ fetch:
     git -C "{{ mirror }}" log -1 --format='%h %s'
 
 # Build and optionally install split Arch packages (target: all|ggml|cpu|cuda|llama).
-pkg action="build" target="all": fetch
+pkg action="build" target="": fetch
     #!/usr/bin/env bash
     set -euo pipefail
-    mkdir -p .cache/pkg .cache/build
-    export SRCDEST="$PWD/.cache" PKGDEST="$PWD/.cache/pkg" BUILDDIR="$PWD/.cache/build"
-    case {{ quote(action) }} in
+    export SRCDEST="{{ source_dir }}" PKGDEST="{{ package_dir }}" BUILDDIR="{{ build_dir }}"
+    action={{ quote(action) }}
+    target={{ quote(target) }}
+    usage='Usage: just pkg [build|install] [all|ggml|cpu|cuda|llama] (action defaults to build)'
+    if [[ -z $target ]]; then
+        case $action in
+            all|ggml|cpu|cuda|llama) target=$action; action=build ;;
+            *) target=all ;;
+        esac
+    fi
+    case $action in
         build|install) ;;
-        *) echo 'Usage: just pkg [build|install] [all|ggml|cpu|cuda|llama]' >&2; exit 2 ;;
+        *) echo "$usage" >&2; exit 2 ;;
     esac
-    case {{ quote(target) }} in
+    case $target in
         all|ggml|cpu|cuda|llama) ;;
-        *) echo 'Usage: just pkg [build|install] [all|ggml|cpu|cuda|llama]' >&2; exit 2 ;;
+        *) echo "$usage" >&2; exit 2 ;;
     esac
-    makepkg -D arch --force
-    if [[ {{ quote(action) }} == install ]]; then
-        mapfile -t all_pkgs < <(makepkg -D arch --packagelist)
+    # makepkg's plain git fetch cannot update shallow roots in an existing checkout.
+    if [[ -d "{{ checkout }}/.git" ]]; then
+        git -C "{{ checkout }}" fetch --update-shallow
+    fi
+    makepkg -D "{{ arch_dir }}" --holdver --force
+    if [[ $action == install ]]; then
+        mapfile -t all_pkgs < <(makepkg -D "{{ arch_dir }}" --packagelist)
         selected=()
         for p in "${all_pkgs[@]}"; do
             base=$(basename "$p")
-            case {{ quote(target) }} in
+            case $target in
                 all)
                     selected+=("$p")
                     ;;
                 ggml|cpu)
-                    [[ $base == ggml-znver5-* ]] && selected+=("$p")
+                    [[ $base == ggml-git-* ]] && selected+=("$p")
                     ;;
                 cuda)
-                    [[ $base == ggml-znver5-* || $base == ggml-cuda-znver5-* ]] && selected+=("$p")
+                    [[ $base == ggml-git-* || $base == ggml-cuda-git-* ]] && selected+=("$p")
                     ;;
                 llama)
-                    [[ $base == ggml-znver5-* || $base == llama.cpp-cuda-git-* ]] && selected+=("$p")
+                    [[ $base == ggml-git-* || $base == llama.cpp-git-* ]] && selected+=("$p")
                     ;;
             esac
         done
@@ -66,8 +83,8 @@ install target="all": (pkg "install" target)
 list:
     #!/usr/bin/env bash
     set -euo pipefail
-    export SRCDEST="$PWD/.cache" PKGDEST="$PWD/.cache/pkg" BUILDDIR="$PWD/.cache/build"
-    mapfile -t packages < <(makepkg -D arch --packagelist)
+    export SRCDEST="{{ source_dir }}" PKGDEST="{{ package_dir }}" BUILDDIR="{{ build_dir }}"
+    mapfile -t packages < <(makepkg -D "{{ arch_dir }}" --packagelist)
     for p in "${packages[@]}"; do
         if [[ -f "$p" ]]; then
             printf 'built   %s\n' "$p"
@@ -79,29 +96,14 @@ list:
 srcinfo:
     cd arch && makepkg --printsrcinfo > .SRCINFO
 
-# Build one CUDA image using the split Arch packages and toolchain.
-docker: pkg
-    #!/usr/bin/env bash
-    set -euo pipefail
-    export SRCDEST="$PWD/.cache" PKGDEST="$PWD/.cache/pkg" BUILDDIR="$PWD/.cache/build"
-    mkdir -p .cache/docker
-    rm -f .cache/docker/*.pkg.tar.zst
-    mapfile -t packages < <(makepkg -D arch --packagelist)
-    cp "${packages[@]}" .cache/docker/
-    sha=$(git -C "{{ mirror }}" rev-parse HEAD)
-    docker build -f docker/Dockerfile --build-arg LLAMA_SHA="$sha" -t ghcr.io/delfianto/llama.cpp:cuda .
-
-[positional-arguments]
-compose *args:
-    docker compose -f docker/compose.example.yml {{ args }}
-
 # Check recipe syntax and metadata without compiling.
 verify:
-    bash -n arch/PKGBUILD arch/build-config.sh docker/entrypoint.sh
+    bash -n arch/PKGBUILD
+    bash -n arch/build-config.sh
     just --fmt --check
     cd arch && makepkg --printsrcinfo | diff - .SRCINFO
     git diff --check
 
 # Keep sources; remove generated build trees and packages.
 clean:
-    rm -rf .cache/build .cache/pkg .cache/docker arch/src arch/pkg
+    rm -rf "{{ build_dir }}" "{{ package_dir }}"

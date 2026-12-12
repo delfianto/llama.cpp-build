@@ -1,0 +1,723 @@
+diff --git a/tests/test-server-component.cpp b/tests/test-server-component.cpp
+index 0b919bf1b1ef..0e11e3bb82fb 100644
+--- a/tests/test-server-component.cpp
++++ b/tests/test-server-component.cpp
+@@ -6,6 +6,7 @@
+ #include "../tools/server/server-queue.h"
+ #include "../tools/server/server-schema.h"
+ #include "../tools/server/server-slot-sched.h"
++#include "../tools/server/server-task.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -1159,6 +1160,120 @@ static void test_pcm_f32_to_s16(testing & t) {
+     t.assert_true ("empty",          pcm_f32_to_s16(nullptr, 0).empty());
+ }
+ 
++static void test_responses_tool_output_items(testing & t, stop_type stop, size_t expected_arguments_done) {
++    server_task_result_cmpl_final result{};
++    result.oaicompat_msg.role              = "assistant";
++    result.oaicompat_msg.reasoning_content = "Choose the tools.";
++    result.oaicompat_msg.content           = "Checking.";
++    const char * clock_args = stop == STOP_TYPE_LIMIT_TOKEN ? "{\"zone\":" : "{}";
++    result.oaicompat_msg.tool_calls = {
++        {"weather", "{\"city\":\"Paris\"}", "weather_id"},
++        {"clock",   clock_args,             "clock_id"},
++    };
++    result.stop = stop;
++
++    const json events = result.to_json_oaicompat_resp_stream();
++    const json & terminal = events.at(events.size() - 1);
++    const char * terminal_type = stop == STOP_TYPE_LIMIT_TOKEN ? "response.incomplete" : "response.completed";
++    t.assert_true("response ends last", terminal.at("event") == terminal_type);
++    const json & output = terminal.at("data").at("response").at("output");
++
++    size_t count = 0;
++    size_t arguments_done = 0;
++    for (size_t i = 0; i < events.size(); ++i) {
++        const auto & event = events[i];
++        if (event.at("event") == "response.function_call_arguments.done") {
++            ++arguments_done;
++        }
++        if (event.at("event") != "response.output_item.done") {
++            continue;
++        }
++        const json & data = event.at("data");
++        const json & item = data.at("item");
++        if (item.at("type") != "function_call") {
++            continue;
++        }
++        const auto & call = result.oaicompat_msg.tool_calls.at(count);
++        const size_t index = 2 + count; // Reasoning and text already occupy two output slots.
++        // The index is in the whole response, not just the list of tool calls.
++        t.assert_equal("index", index, data.at("output_index").get<size_t>());
++        // Associate each call with its own item and argument payload, in call order.
++        t.assert_true("item id", item.at("id") == "fc_" + call.id);
++        t.assert_true("arguments", item.at("arguments") == call.arguments);
++        // The event and terminal response must describe the same item at that index.
++        t.assert_true("same final item", item == output.at(index));
++        const bool call_completed = count < expected_arguments_done;
++        t.assert_true("tool item status", item.at("status") == (call_completed ? "completed" : "incomplete"));
++        const bool has_arguments_done = i > 0 && events.at(i - 1).at("event") == "response.function_call_arguments.done";
++        if (call_completed && t.assert_true("arguments done before item done", has_arguments_done)) {
++            const auto & args = events.at(i - 1).at("data");
++            t.assert_true("arguments event type", args.at("type") == "response.function_call_arguments.done");
++            t.assert_true("arguments item id", args.at("item_id") == item.at("id"));
++            t.assert_true("arguments output index", args.at("output_index") == data.at("output_index"));
++            t.assert_true("final arguments", args.at("arguments") == call.arguments);
++        }
++        ++count;
++    }
++    // A truncated call still has an output item, but no arguments.done event.
++    t.assert_equal("one done event per tool call", result.oaicompat_msg.tool_calls.size(), count);
++    t.assert_equal("one arguments done per completed call", expected_arguments_done, arguments_done);
++}
++
++static void test_responses_truncated_item_status(testing & t) {
++    for (const std::string last_type : {"reasoning", "message", "function_call"}) {
++        t.test(last_type, [&](testing & t) {
++            server_task_result_cmpl_final result{};
++            result.stop = STOP_TYPE_LIMIT_TOKEN;
++            result.oaicompat_msg.role = "assistant";
++            if (last_type == "reasoning" || last_type == "function_call") {
++                result.oaicompat_msg.reasoning_content = "Thinking.";
++            }
++            if (last_type != "reasoning") {
++                result.oaicompat_msg.content = "Checking.";
++            }
++            if (last_type == "function_call") {
++                result.oaicompat_msg.tool_calls = {{"clock", "{\"zone\":", "clock_id"}};
++            }
++
++            const auto response = result.to_json_oaicompat_resp();
++            const auto events = result.to_json_oaicompat_resp_stream();
++            const auto & terminal = events.back();
++            const auto & output = response.at("output");
++            const auto & streamed = terminal.at("data").at("response").at("output");
++            const std::vector<std::string> types = last_type == "function_call"
++                ? std::vector<std::string>{"reasoning", "message", "function_call"}
++                : std::vector<std::string>{last_type};
++            t.assert_true("JSON incomplete", response.at("status") == "incomplete");
++            t.assert_true("SSE incomplete", terminal.at("event") == "response.incomplete");
++            t.assert_equal("JSON item count", types.size(), output.size());
++            t.assert_equal("SSE item count", types.size(), streamed.size());
++            for (size_t i = 0; i < types.size(); ++i) {
++                const char * status = i + 1 == types.size() ? "incomplete" : "completed";
++                t.assert_true("JSON item type", output.at(i).at("type") == types[i]);
++                t.assert_true("SSE item type", streamed.at(i).at("type") == types[i]);
++                t.assert_true("JSON item status", output.at(i).at("status") == status);
++                t.assert_true("SSE item status", streamed.at(i).at("status") == status);
++            }
++        });
++    }
++}
++
++static void test_responses_time_limit(testing & t) {
++    server_task_result_cmpl_final result{};
++    result.stop = STOP_TYPE_LIMIT_TIME;
++
++    // Verify the wire mapping without depending on a real-time deadline during generation.
++    const auto   response = result.to_json_oaicompat_resp();
++    const auto   events   = result.to_json_oaicompat_resp_stream();
++    const auto & terminal = events.back();
++    const auto & streamed = terminal.at("data").at("response");
++    t.assert_true("JSON incomplete", response.at("status") == "incomplete");
++    t.assert_true("JSON time limit", response.at("incomplete_details").at("reason") == "time_limit");
++    t.assert_true("SSE incomplete event", terminal.at("event") == "response.incomplete");
++    t.assert_true("SSE matching status", streamed.at("status") == response.at("status"));
++    t.assert_true("SSE matching reason", streamed.at("incomplete_details") == response.at("incomplete_details"));
++}
++
+ int main(int argc, char ** argv) {
+     testing t;
+ 
+@@ -1171,27 +1286,31 @@ int main(int argc, char ** argv) {
+         t.set_filter(argv[1]);
+     }
+ 
+-    t.test("server_tokens", test_server_tokens);
+-    t.test("utf8",          test_utf8);
+-    t.test("sse",           test_sse);
+-    t.test("json_helpers",  test_json_helpers);
+-    t.test("lora_helpers",  test_lora_helpers);
+-    t.test("server_prompt_reuse", test_server_prompt_reuse);
+-    t.test("server_pipe",   test_server_pipe);
+-    t.test("server_response_terminate", test_server_response_terminate);
+-    t.test("decision_escape", test_decision_escape);
+-    t.test("rerank_template", test_rerank_template);
+-    t.test("decision_class_scores", test_decision_class_scores);
+-    t.test("decision_ocr_jev_validation", test_decision_ocr_jev_validation);
+-    t.test("decision_media_fields", test_decision_media_fields);
+-    t.test("decision_depth",  test_decision_depth);
+-    t.test("decision_media_order", test_decision_media_order);
+-    t.test("glob_match",      test_glob_match);
+-    t.test("dry_sequence_breakers", test_dry_sequence_breakers);
+-    t.test("stop_strings",    test_stop_strings);
+-    t.test("speech_convert",  test_speech_convert);
+-    t.test("anthropic_text_content", test_anthropic_text_content);
+-    t.test("pcm_f32_to_s16",  test_pcm_f32_to_s16);
++    t.test("server_tokens",                   test_server_tokens);
++    t.test("utf8",                            test_utf8);
++    t.test("sse",                             test_sse);
++    t.test("json_helpers",                    test_json_helpers);
++    t.test("lora_helpers",                    test_lora_helpers);
++    t.test("server_prompt_reuse",             test_server_prompt_reuse);
++    t.test("server_pipe",                     test_server_pipe);
++    t.test("server_response_terminate",       test_server_response_terminate);
++    t.test("decision_escape",                 test_decision_escape);
++    t.test("rerank_template",                 test_rerank_template);
++    t.test("decision_class_scores",           test_decision_class_scores);
++    t.test("decision_ocr_jev_validation",     test_decision_ocr_jev_validation);
++    t.test("decision_media_fields",           test_decision_media_fields);
++    t.test("decision_depth",                  test_decision_depth);
++    t.test("decision_media_order",            test_decision_media_order);
++    t.test("glob_match",                      test_glob_match);
++    t.test("dry_sequence_breakers",           test_dry_sequence_breakers);
++    t.test("stop_strings",                    test_stop_strings);
++    t.test("speech_convert",                  test_speech_convert);
++    t.test("anthropic_text_content",          test_anthropic_text_content);
++    t.test("pcm_f32_to_s16",                  test_pcm_f32_to_s16);
++    t.test("responses_tool_output_items",     [](testing & t) { test_responses_tool_output_items(t, STOP_TYPE_EOS, 2); });
++    t.test("responses_truncated_tool",        [](testing & t) { test_responses_tool_output_items(t, STOP_TYPE_LIMIT_TOKEN, 1); });
++    t.test("responses_truncated_item_status", test_responses_truncated_item_status);
++    t.test("responses_time_limit",            test_responses_time_limit);
+ 
+     return t.summary();
+ }
+diff --git a/tools/server/README.md b/tools/server/README.md
+index 3d0f4e491fed..7d31259816bc 100644
+--- a/tools/server/README.md
++++ b/tools/server/README.md
+@@ -1712,6 +1712,17 @@ See [OpenAI Responses API documentation](https://platform.openai.com/docs/api-re
+ 
+ `extra_params`: llama.cpp parameters that the Responses API has no field for, such as `seed`, `min_p` or `repeat_penalty`, as an object (e.g. `{"seed": 42, "min_p": 0.05}`). Its keys are merged into the converted request and behave as on `/v1/chat/completions`.
+ 
++When generation hits a limit, the response has `status: "incomplete"` with `incomplete_details.reason` set to one of:
++
++| `incomplete_details.reason` | Return Conditions | Interoperability |
++| --- | --- | --- |
++| `max_output_tokens` | The output token budget was exhausted | OpenAI-defined |
++| `context_limit` | The context window reached limit (when context shifting disabled) | llama.cpp extension |
++| `indentation_limit` | A generated line fell below `n_indent` | llama.cpp extension |
++| `time_limit` | Generation reached a newline after exceeding `t_max_predict_ms` | llama.cpp extension |
++
++The llama.cpp-specific extensions are not part of OpenAI's `incomplete_details.reason` enum. Clients that strictly validate that enum must allow these values when using this endpoint.
++
+ *Examples:*
+ 
+ You can use either Python `openai` library with appropriate checkpoints:
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 906cc3e0506b..cc64fcec0873 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -2194,7 +2194,7 @@ struct server_context_impl {
+         // if context shifting is disabled, make sure that we don't run out of context
+         if (!params_base.ctx_shift && slot.prompt.n_tokens() + 1 >= slot.n_ctx) {
+             slot.truncated      = true;
+-            slot.stop           = STOP_TYPE_LIMIT;
++            slot.stop           = STOP_TYPE_LIMIT_CONTEXT;
+             slot.has_next_token = false;
+ 
+             SLT_DBG(slot, "stopped due to running out of context capacity, prompt.n_tokens() = %d, task.n_tokens = %d, n_gen = %d, n_ctx = %d\n",
+@@ -2203,12 +2203,14 @@ struct server_context_impl {
+ 
+         // check the limits
+         if (slot.stats.n_gen > 0 && slot.has_next_token && !slot.has_budget()) {
+-            slot.stop           = STOP_TYPE_LIMIT;
++            slot.stop           = STOP_TYPE_LIMIT_TOKEN;
+             slot.has_next_token = false;
+ 
+             SLT_DBG(slot, "stopped by limit, n_gen = %d, n_predict = %d\n", (int) slot.stats.n_gen, slot.task->params.n_predict);
+         }
+ 
++        const bool hit_token_or_context_limit = slot.stop == STOP_TYPE_LIMIT_TOKEN || slot.stop == STOP_TYPE_LIMIT_CONTEXT;
++
+         if (slot.has_new_line) {
+             // require that each new line has a whitespace prefix (i.e. indentation) of at least slot.params.n_indent
+             if (slot.task->params.n_indent > 0) {
+@@ -2224,13 +2226,15 @@ struct server_context_impl {
+                     }
+ 
+                     if (pos < slot.generated.text.size() && n_indent < slot.task->params.n_indent) {
+-                        slot.stop           = STOP_TYPE_LIMIT;
++                        // Still trim the line if the token or context limit stopped generation.
++                        if (!hit_token_or_context_limit) {
++                            slot.stop = STOP_TYPE_LIMIT_INDENTATION;
++                            SLT_DBG(slot, "stopped by indentation limit, n_gen = %d, n_indent = %d\n", (int) slot.stats.n_gen, n_indent);
++                        }
+                         slot.has_next_token = false;
+ 
+                         // cut the last line
+                         slot.generated.truncate(pos);
+-
+-                        SLT_DBG(slot, "stopped by indentation limit, n_gen = %d, n_indent = %d\n", (int) slot.stats.n_gen, n_indent);
+                     }
+                 }
+ 
+@@ -2250,8 +2254,8 @@ struct server_context_impl {
+             slot.has_new_line = true;
+ 
+             // if we have seen a new line, we stop after a certain time limit, but only upon another new line
+-            if (slot.task->params.t_max_predict_ms > 0 && slot.stats.t_gen_ms() > slot.task->params.t_max_predict_ms) {
+-                slot.stop           = STOP_TYPE_LIMIT;
++            if (slot.stop == STOP_TYPE_NONE && slot.task->params.t_max_predict_ms > 0 && slot.stats.t_gen_ms() > slot.task->params.t_max_predict_ms) {
++                slot.stop           = STOP_TYPE_LIMIT_TIME;
+                 slot.has_next_token = false;
+ 
+                 SLT_DBG(slot, "stopped by time limit, n_gen = %d, t_max_predict_ms = %d ms\n", (int) slot.stats.n_gen, (int) slot.task->params.t_max_predict_ms);
+diff --git a/tools/server/server-task.cpp b/tools/server/server-task.cpp
+index 9ba5faba47b7..34963a62c448 100644
+--- a/tools/server/server-task.cpp
++++ b/tools/server/server-task.cpp
+@@ -245,12 +245,16 @@ static std::string string_lstrip_space(const std::string & str) {
+     return start == std::string::npos ? std::string() : str.substr(start);
+ }
+ 
++// Preserve the documented /completion stop_type values. Responses maps the detailed causes separately.
+ static inline std::string stop_type_to_str(stop_type type) {
+     switch (type) {
+-        case STOP_TYPE_EOS:   return "eos";
+-        case STOP_TYPE_WORD:  return "word";
+-        case STOP_TYPE_LIMIT: return "limit";
+-        default:              return "none";
++        case STOP_TYPE_EOS:               return "eos";
++        case STOP_TYPE_WORD:              return "word";
++        case STOP_TYPE_LIMIT_TOKEN:
++        case STOP_TYPE_LIMIT_CONTEXT:
++        case STOP_TYPE_LIMIT_INDENTATION:
++        case STOP_TYPE_LIMIT_TIME:        return "limit";
++        default:                          return "none";
+     }
+ }
+ 
+@@ -522,7 +526,42 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat_stream() {
+     return deltas;
+ }
+ 
++struct responses_termination {
++    bool incomplete;
++    json incomplete_details;
++
++    const char * status() const { return incomplete ? "incomplete" : "completed"; }
++    const char * event()  const { return incomplete ? "response.incomplete" : "response.completed"; }
++};
++
++static const char * responses_incomplete_reason(stop_type stop) {
++    switch (stop) {
++        case STOP_TYPE_LIMIT_TOKEN:       return "max_output_tokens";
++        case STOP_TYPE_LIMIT_CONTEXT:     return "context_limit";
++        case STOP_TYPE_LIMIT_INDENTATION: return "indentation_limit";
++        case STOP_TYPE_LIMIT_TIME:        return "time_limit";
++        case STOP_TYPE_NONE:
++        case STOP_TYPE_EOS:
++        case STOP_TYPE_WORD:              return nullptr;
++    }
++    GGML_ABORT("invalid stop type");
++}
++
++static responses_termination responses_termination_for(stop_type stop) {
++    if (const char * reason = responses_incomplete_reason(stop)) {
++        return {true, json {{"reason", reason}}};
++    }
++    return {false, nullptr};
++}
++
++static bool responses_tool_call_incomplete(stop_type stop, size_t call_index, size_t call_count) {
++    // A cutoff can happen after the final call closes. Without parser boundaries, assume it did not close.
++    return responses_incomplete_reason(stop) != nullptr && call_index + 1 == call_count;
++}
++
+ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
++    const auto termination = responses_termination_for(stop);
++
+     common_chat_msg msg;
+     if (!oaicompat_msg.empty()) {
+         msg = oaicompat_msg;
+@@ -533,6 +572,9 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
+ 
+     std::vector<json> output;
+ 
++    const bool message_incomplete   = termination.incomplete && msg.tool_calls.empty();
++    const bool reasoning_incomplete = message_incomplete && msg.content.empty();
++
+     if (msg.reasoning_content != "") {
+         output.push_back(json {
+             {"id",      "rs_" + random_string()},
+@@ -543,7 +585,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
+                 {"type", "reasoning_text"},
+             }})},
+             {"encrypted_content", ""},
+-            {"status",            "completed"},
++            {"status",            reasoning_incomplete ? "incomplete" : "completed"},
+         });
+     }
+ 
+@@ -557,16 +599,19 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
+             }})},
+             {"id",     "msg_" + random_string()},
+             {"role",   msg.role},
+-            {"status", "completed"},
++            {"status", message_incomplete ? "incomplete" : "completed"},
+             {"type",   "message"},
+         });
+     }
+ 
+-    for (const common_chat_tool_call & tool_call : oaicompat_msg.tool_calls) {
++    const auto & tool_calls = msg.tool_calls;
++    for (size_t i = 0; i < tool_calls.size(); ++i) {
++        const auto & tool_call = tool_calls[i];
++        const bool call_incomplete = responses_tool_call_incomplete(stop, i, tool_calls.size());
+         output.push_back(json {
+             {"id",        "fc_" + tool_call.id},
+             {"type",      "function_call"},
+-            {"status",    "completed"},
++            {"status",    call_incomplete ? "incomplete" : "completed"},
+             {"arguments", tool_call.arguments},
+             {"call_id",   "call_" + tool_call.id},
+             {"name",      tool_call.name},
+@@ -575,14 +620,15 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
+ 
+     std::time_t t = std::time(0);
+     json res = {
+-        {"completed_at", t},
+-        {"created_at",   t},
+-        {"id",           oai_resp_id},
+-        {"model",        oaicompat_model},
+-        {"object",       "response"},
+-        {"output",       output},
+-        {"status",       "completed"},
+-        {"usage",        json {
++        {"completed_at",       termination.incomplete ? json(nullptr) : json(t)},
++        {"created_at",         t},
++        {"id",                 oai_resp_id},
++        {"model",              oaicompat_model},
++        {"object",             "response"},
++        {"output",             output},
++        {"status",             termination.status()},
++        {"incomplete_details", termination.incomplete_details},
++        {"usage",              json {
+             {"input_tokens",  n_prompt_tokens},
+             {"output_tokens", n_decoded},
+             {"total_tokens",  n_decoded + n_prompt_tokens},
+@@ -594,6 +640,10 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
+ }
+ 
+ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
++    const auto termination = responses_termination_for(stop);
++    const bool message_incomplete   = termination.incomplete && oaicompat_msg.tool_calls.empty();
++    const bool reasoning_incomplete = message_incomplete && oaicompat_msg.content.empty();
++
+     std::vector<json> server_sent_events;
+     std::vector<json> output;
+     size_t output_index = 0;
+@@ -609,6 +659,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
+                 {"type", "reasoning_text"},
+             }})},
+             {"encrypted_content", ""},
++            {"status",            reasoning_incomplete ? "incomplete" : "completed"},
+         };
+ 
+         server_sent_events.push_back(json {
+@@ -654,7 +705,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
+         });
+         const json output_item = {
+             {"type",    "message"},
+-            {"status",  "completed"},
++            {"status",  message_incomplete ? "incomplete" : "completed"},
+             {"id",      oai_resp_message_id},
+             {"content", json::array({content_part})},
+             {"role",    "assistant"}
+@@ -671,16 +722,30 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
+         output.push_back(output_item);
+     }
+ 
+-    for (const common_chat_tool_call & tool_call : oaicompat_msg.tool_calls) {
++    const auto & tool_calls = oaicompat_msg.tool_calls;
++    for (size_t i = 0; i < tool_calls.size(); ++i) {
++        const auto & tool_call = tool_calls[i];
++        const bool call_incomplete = responses_tool_call_incomplete(stop, i, tool_calls.size());
+         const size_t item_output_index = output_index++;
+         const json output_item = {
+             {"id",        "fc_" + tool_call.id},
+             {"type",      "function_call"},
+-            {"status",    "completed"},
++            {"status",    call_incomplete ? "incomplete" : "completed"},
+             {"arguments", tool_call.arguments},
+             {"call_id",   "call_" + tool_call.id},
+             {"name",      tool_call.name}
+         };
++        if (!call_incomplete) {
++            server_sent_events.push_back(json {
++                {"event", "response.function_call_arguments.done"},
++                {"data", json {
++                    {"type",         "response.function_call_arguments.done"},
++                    {"item_id",      output_item.at("id")},
++                    {"output_index", item_output_index},
++                    {"arguments",    tool_call.arguments},
++                }}
++            });
++        }
+         server_sent_events.push_back(json {
+             {"event", "response.output_item.done"},
+             {"data", json {
+@@ -694,17 +759,19 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
+ 
+     std::time_t t = std::time(0);
+     server_sent_events.push_back(json {
+-        {"event", "response.completed"},
++        {"event", termination.event()},
+         {"data", json {
+-            {"type", "response.completed"},
++            {"type", termination.event()},
+             {"response", json {
+-                {"id",         oai_resp_id},
+-                {"object",     "response"},
+-                {"created_at", t},
+-                {"status",     "completed"},
+-                {"model",      oaicompat_model},
+-                {"output",     output},
+-                {"usage",      json {
++                {"id",                 oai_resp_id},
++                {"object",             "response"},
++                {"created_at",         t},
++                {"completed_at",       termination.incomplete ? json(nullptr) : json(t)},
++                {"status",             termination.status()},
++                {"incomplete_details", termination.incomplete_details},
++                {"model",              oaicompat_model},
++                {"output",             output},
++                {"usage",              json {
+                     {"input_tokens",  n_prompt_tokens},
+                     {"output_tokens", n_decoded},
+                     {"total_tokens",  n_decoded + n_prompt_tokens},
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index aa190ebaec2d..b558a2e272f9 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -49,7 +49,10 @@ enum stop_type {
+     STOP_TYPE_NONE,
+     STOP_TYPE_EOS,
+     STOP_TYPE_WORD,
+-    STOP_TYPE_LIMIT,
++    STOP_TYPE_LIMIT_TOKEN,       // Output token budget exhausted.
++    STOP_TYPE_LIMIT_CONTEXT,     // Context is full and context shifting is disabled.
++    STOP_TYPE_LIMIT_INDENTATION, // A generated line does not meet the minimum indentation.
++    STOP_TYPE_LIMIT_TIME,        // Generation time limit reached at a newline.
+ };
+ 
+ enum server_control_action {
+diff --git a/tools/server/tests/unit/test_compat_oai_responses.py b/tools/server/tests/unit/test_compat_oai_responses.py
+index 14528b4874bf..6e2c8448da70 100644
+--- a/tools/server/tests/unit/test_compat_oai_responses.py
++++ b/tools/server/tests/unit/test_compat_oai_responses.py
+@@ -16,16 +16,23 @@ def test_responses_with_openai_library():
+     res = client.responses.create(
+         model="gpt-4.1",
+         input=[
+-            {"role": "system", "content": "Book"},
+-            {"role": "user", "content": "What is the best book"},
++            {"role": "system", "content": "You are a terse chatbot"},
++            {"role": "user", "content": 'Respond with the word "okay" and nothing else.'},
+         ],
+         max_output_tokens=8,
+         temperature=0.8,
++        # Use the same deterministic short output as the streaming happy path.
++        extra_body={"extra_params": {"grammar": 'root ::= "okay"'}},
+     )
+     assert res.id.startswith("resp_")
+     assert res.output[0].id is not None
+     assert res.output[0].id.startswith("msg_")
+-    assert match_regex("(Suddenly)+", res.output_text)
++    # A short response must finish normally, not merely return some text at the cap.
++    assert res.status == "completed"
++    assert res.completed_at is not None
++    assert res.incomplete_details is None
++    assert 0 < res.usage.output_tokens < 8
++    assert res.output_text == "okay"
+ 
+ def test_responses_stream_with_openai_library():
+     global server
+@@ -34,17 +41,20 @@ def test_responses_stream_with_openai_library():
+     stream = client.responses.create(
+         model="gpt-4.1",
+         input=[
+-            {"role": "system", "content": "Book"},
+-            {"role": "user", "content": "What is the best book"},
++            {"role": "system", "content": "You are a terse chatbot"},
++            {"role": "user", "content": 'Respond with the word "okay" and nothing else.'},
+         ],
+         max_output_tokens=8,
+         temperature=0.8,
+         stream=True,
++        # Guarantee EOS before the cap; the tiny stories model does not follow instructions reliably.
++        extra_body={"extra_params": {"grammar": 'root ::= "okay"'}},
+     )
+ 
+     gathered_text = ''
+     resp_id = ''
+     msg_id = ''
++    terminal = []
+     for r in stream:
+         if r.type == "response.created":
+             assert r.response.id.startswith("resp_")
+@@ -65,12 +75,131 @@ def test_responses_stream_with_openai_library():
+ 
+         if r.type == "response.output_text.delta":
+             gathered_text += r.delta
++        if r.type in {"response.completed", "response.incomplete", "response.failed"}:
++            terminal.append(r.type)
+         if r.type == "response.completed":
+-            assert r.response.id.startswith("resp_")
+-            assert r.response.output[0].id is not None
+-            assert r.response.output[0].id.startswith("msg_")
++            assert resp_id and r.response.id == resp_id
++            assert msg_id and r.response.output[0].id == msg_id
+             assert gathered_text == r.response.output_text
+-            assert match_regex("(Suddenly)+", r.response.output_text)
++            assert r.response.output_text == "okay"
++            # Verify EOS won over the same eight-token cap used by the cutoff test.
++            assert 0 < r.response.usage.output_tokens < 8
++            assert r.response.status == "completed"
++            assert r.response.completed_at is not None
++            assert r.response.incomplete_details is None
++
++    assert terminal == ["response.completed"]
++    assert r.type == terminal[0]
++
++
++@pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
++def test_responses_max_output_tokens(stream):
++    global server
++    server.start()
++
++    data = {
++        "input": "Book",
++        "max_output_tokens": 8,
++        # Require more text than the token budget allows.
++        "extra_params": {"grammar": 'root ::= "Suddenly"{64}'},
++    }
++    if stream:
++        response = get_incomplete_response_from_stream(data)
++    else:
++        res = server.make_request("POST", "/v1/responses", data=data)
++        assert res.status_code == 200
++        response = res.body
++    assert response["status"] == "incomplete"
++    assert response["output"][0]["status"] == "incomplete"
++    # The terminal response has a null timestamp, not a missing key.
++    assert response["completed_at"] is None
++    assert response["usage"]["output_tokens"] == 8
++    assert response["incomplete_details"] == {"reason": "max_output_tokens"}
++
++
++# These additional incomplete reasons are llama.cpp Responses extensions.
++def test_responses_llama_context_limit():
++    global server
++    server.n_ctx = 256
++    server.n_slots = 1
++    server.enable_ctx_shift = False
++    server.start()
++
++    assert_llama_incomplete({
++        "input": "Book",
++        "max_output_tokens": 1024,
++        # The context fills before the grammar can end or the output budget runs out.
++        "extra_params": {"grammar": 'root ::= "Suddenly"{512}'},
++    }, "context_limit")
++
++
++@pytest.mark.parametrize("stop", [[], ["u"]], ids=["indentation-only", "stop-word-on-trimmed-line"])
++def test_responses_llama_indentation_limit(stop):
++    global server
++    server.start()
++
++    assert_llama_incomplete({
++        "input": "Book",
++        "max_output_tokens": 64,
++        "temperature": 0,
++        # The second line starts without the required two spaces.
++        # A stop word on that discarded line must not turn this into a normal completion.
++        "extra_params": {"grammar": r'root ::= "Hello\nSuddenly\nSure"', "n_indent": 2, "stop": stop},
++    }, "indentation_limit")
++
++
++def test_responses_token_limit_wins_over_indentation():
++    global server
++    server.start()
++
++    data = {
++        "input": "Book",
++        "max_output_tokens": 64,
++        "temperature": 0,
++        # The first unindented token after the newline triggers the indentation limit.
++        "extra_params": {"grammar": r'root ::= "Hello\nSuddenly\nSure"', "n_indent": 2},
++    }
++    indentation = get_incomplete_response_from_stream(data)
++    assert indentation["incomplete_details"] == {"reason": "indentation_limit"}
++
++    # End generation at the same token without assuming a tokenizer-specific count.
++    cap = indentation["usage"]["output_tokens"]
++    assert 0 < cap < data["max_output_tokens"]
++    capped = {**data, "max_output_tokens": cap}
++    res = server.make_request("POST", "/v1/responses", data=capped)
++    assert res.status_code == 200
++    # The token cap wins, but indentation must still remove the offending line.
++    assert res.body["output"][0]["content"][0]["text"] == "Hello\n"
++    for response in (res.body, get_incomplete_response_from_stream(capped)):
++        assert response["usage"]["output_tokens"] == cap
++        assert response["incomplete_details"] == {"reason": "max_output_tokens"}
++
++
++def assert_llama_incomplete(data, reason):
++    res = server.make_request("POST", "/v1/responses", data=data)
++    # A cutoff returns partial output, not an HTTP error.
++    assert res.status_code == 200
++    for response in (res.body, get_incomplete_response_from_stream(data)):
++        # Rule out an exhausted output budget or a rejection before sampling.
++        assert 0 < response["usage"]["output_tokens"] < data["max_output_tokens"]
++        # Both transports must distinguish this cutoff from normal completion.
++        assert response["status"] == "incomplete"
++        # Both transports must report the exact llama.cpp reason.
++        assert response["incomplete_details"] == {"reason": reason}
++
++
++def get_incomplete_response_from_stream(data):
++    events = list(server.make_stream_request("POST", "/v1/responses", data={**data, "stream": True}))
++    terminal = [event["type"] for event in events if event["type"] in {
++        "response.completed", "response.incomplete", "response.failed",
++    }]
++    # Require exactly one terminal event, at the end of the stream.
++    assert terminal == ["response.incomplete"]
++    assert events[-1]["type"] == "response.incomplete"
++    response = events[-1]["response"]
++    # The terminal event and its embedded response must agree.
++    assert response["status"] == "incomplete"
++    return response
+ 
+ 
+ def test_responses_stream_with_llama_telemetry():
+@@ -82,7 +211,7 @@ def test_responses_stream_with_llama_telemetry():
+ 
+     saw_progress = False
+     saw_delta_timings = False
+-    completed = None
++    incomplete = None
+ 
+     res = server.make_stream_request("POST", "/responses", data={
+         "input": "This is a test" * 10,
+@@ -104,11 +233,11 @@ def test_responses_stream_with_llama_telemetry():
+             assert "predicted_per_second" in data["timings"]
+             if data["type"] == "response.output_text.delta":
+                 saw_delta_timings = True
+-        if data["type"] == "response.completed":
+-            completed = data
++        if data["type"] == "response.incomplete":
++            incomplete = data
+ 
+     assert saw_progress
+     assert saw_delta_timings
+-    assert completed is not None
+-    assert "usage" in completed["response"]
+-    assert "timings" in completed
++    assert incomplete is not None
++    assert "usage" in incomplete["response"]
++    assert "timings" in incomplete

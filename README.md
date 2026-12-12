@@ -1,62 +1,167 @@
-# llama.cpp for this machine
+# llama.cpp packages for Arch Linux
 
-Read the [documentation index](docs/README.md), [Docker and Compose guide](docs/docker.md), or [native build and operation guide](docs/build-and-run.md) for full setup and usage instructions.
+Build native Arch Linux packages for upstream llama.cpp with an AMD Zen 5 CPU backend and an NVIDIA CUDA backend. The recipe tracks upstream `master` and produces three packages: `ggml-git`, `ggml-cuda-git`, and `llama.cpp-git`.
 
-Builds unpatched [upstream llama.cpp](https://github.com/ggml-org/llama.cpp) from current `master` HEAD for this workstation:
+The default profile targets AMD Zen 5 processors such as the Ryzen 9 9950X and NVIDIA GPUs with compute capability 8.6, 8.9, or 12.0, including the RTX 3060, RTX 4080, and RTX 50 series. Run the build commands from the repository root as your normal user.
 
-- AMD Ryzen 9 9950X: GCC `-O3 -march=znver5 -mtune=znver5`, 512-bit vector preference, AVX-512/VBMI/VNNI/BF16, OpenMP, and C/C++ LTO.
-- RTX 3000+ GPUs: CUDA **86-real;89-real;120** (native SASS for RTX 3000 SM 86, RTX 4000 SM 89, and RTX 5000 SM 120, plus PTX `compute_120` for newer architectures).
-- CUDA Flash Attention with all supported KV quant combinations, CUDA graphs, and NCCL for multi-GPU work. Upstream chooses MMQ/cuBLAS kernels at runtime.
-- Server, CLI, benchmark, quantization, and upstream `mtmd` multimodal library/tools. CPU support remains necessary for tokenization, sampling, and operations that cannot run on CUDA.
-
-No portable binaries, CPU-only variants, alternate accelerator backends, downstream patches, or fork synchronization. The canonical build flags are in [arch/build-config.sh](arch/build-config.sh), shared by the package and container.
-
-Install build dependencies on Arch:
+## Dependencies and build
 
 ```sh
 sudo pacman -S --needed base-devel git just cmake ninja cuda nccl openssl
+just pkg
 ```
 
-GCC must understand `znver5` and be supported by the installed CUDA toolkit. The current machine has GCC 16.2 and CUDA 13.4; compiler version checks stay enabled.
+The [build profile](arch/build-config.sh) sets GCC `-O3`, `-march=znver5`, `-mtune=znver5`, a 512-bit vector preference, AVX-512/VBMI/VNNI/BF16, OpenMP, and LTO. CUDA targets are `86-real;89-real;120` (native SASS for RTX 3000 SM 86, RTX 4000 SM 89, and RTX 5000 SM 120, plus PTX `compute_120` for newer architectures). CUDA graphs, all supported Flash Attention KV quant combinations, NCCL, server/tools, and multimodal support are enabled. Other accelerator backends and RPC are disabled.
+
+The CPU backend handles tokenization, sampling, and operations that cannot be offloaded. The explicit Zen 5 flags specialize that backend even with `GGML_NATIVE=OFF`. llama.cpp selects CUDA MMQ or cuBLAS kernels at runtime.
+
+GCC must support `znver5` and pass the CUDA toolkit's host-compiler checks.
+
+The default is 16 concurrent jobs. All Flash Attention quant combinations take time to compile:
 
 ```sh
-just pkg                  # fetch upstream HEAD and build all split packages
-just pkg install          # fetch/build HEAD and install all split packages
-just build [target]       # build all|ggml|cpu|cuda|llama
-just install [target]     # install all|ggml|cpu|cuda|llama
-just list                 # show expected split package filenames and build status
-just verify               # syntax, formatting, package metadata
+BUILD_JOBS=8 just pkg
 ```
 
-`arch/PKGBUILD` produces three split packages:
+## Split packages
 
-- `ggml-znver5` — `libggml.so`, `libggml-base.so`, and the Zen 5 CPU backend (`libggml-cpu.so`).
-- `ggml-cuda-znver5` — RTX 3000+ CUDA GPU backend (`libggml-cuda.so`, SM `86-real;89-real;120`).
-- `llama.cpp-cuda-git` — `llama-server`, CLI/benchmark/quantization tools, `libllama`, `libmtmd`, and systemd unit.
+`arch/PKGBUILD` builds three split packages:
 
-Packages go to `.cache/pkg/`, build trees to `.cache/build/`, and the shared shallow Git cache to `.cache/llama.cpp-git/`. `just fetch` refreshes that cache. `makepkg` builds precisely that fetched commit, with its timestamp and short hash included in `pkgver` and binary build info. Running `cd arch && makepkg` directly also works via makepkg's normal VCS fetching.
+| Package | Contents |
+| --- | --- |
+| `ggml-git` | `libggml.so`, `libggml-base.so`, Zen 5 `libggml-cpu.so`, headers, CMake config |
+| `ggml-cuda-git` | `libggml-cuda.so` (RTX 3000+ CUDA backend) |
+| `llama.cpp-git` | `llama-server`, CLI/quant/bench/mtmd tools, `libllama`, `libmtmd`, systemd unit |
 
-Compilation defaults to 16 concurrent jobs to leave memory for CUDA template compilation and other running workloads. Override with `BUILD_JOBS=8 just pkg`. `just clean` removes builds and packages while keeping downloaded source.
+Both `just build [target]` and `just install [target]` accept `all` (default), `ggml`/`cpu`, `cuda`, or `llama`. Every build produces all split packages. The target selects which packages the install step uses.
 
-The build uses current upstream APIs and options from its [build documentation](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md) and [CUDA CMake configuration](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-cuda/CMakeLists.txt). HEAD moves; the recorded commit identifies what was actually built. These flags target this hardware, but performance still depends on the model, quantization, batch/context size, and GPU split; no benchmark speedup is assumed.
+`just pkg all` is shorthand for `just pkg build all`.
 
-Run the installed server:
+## Source and version tracking
+
+`just pkg` fetches current upstream `master` into the shallow bare repository `arch/src/llama.cpp-git/`. It runs `makepkg --holdver --force` from `arch/` so the package uses the fetched revision. The package version contains the commit timestamp and short hash, and `makepkg` updates `arch/PKGBUILD`'s `pkgver` when that revision changes.
 
 ```sh
-llama-server -m /path/model.gguf -ngl 99 -fa on -t 16 --jinja --host 127.0.0.1 --port 8080
+git -C arch/src/llama.cpp-git log -1 --format='%H %s'
+just list
+just srcinfo
+just verify
 ```
 
-For vision, add `--mmproj /path/matching-mmproj.gguf`. Keep `--jinja` enabled for models with custom chat templates. The projector must match the model. `llama-mtmd-cli` is included for direct image/audio testing; the exact supported inputs depend on the upstream model implementation.
+Refresh `.SRCINFO` after a version or package metadata change. `just verify` checks shell syntax, justfile formatting, metadata consistency, and whitespace. It does not compile or test inference.
 
-The package includes an optional systemd unit. Set `LLAMA_ARGS` in `/etc/conf.d/llama.cpp` before enabling `llama.cpp.service`. Installing a package does not restart an already running server.
+Because the source checkout is shallow, the binary's build count can be 1. Use the reported commit hash to identify it.
+
+To invoke `makepkg` directly with the same layout, run this from `arch/`.
 
 ```sh
-just docker       # build the same native package into one Arch-based CUDA image
-just compose up -d
+SRCDEST="$PWD/src" BUILDDIR="$PWD/src/build" PKGDEST="$PWD/pkg" makepkg
 ```
 
-Edit [docker/compose.example.yml](docker/compose.example.yml) with the model and optional projector paths. The container uses the package compiled on this host, exposes both GPUs, and defaults to 16 threads and Flash Attention. It requires NVIDIA Container Toolkit on the host. Container dependencies follow Arch's current repositories. Nothing is pushed to a registry automatically.
+## Install packages
 
-Container environment: `MODEL_PATH` (required), `MMPROJ_PATH` (optional), `CTX_SIZE` (8192), `N_GPU_LAYERS` (-1), `THREADS` (16), `HOST` (0.0.0.0), `PORT` (8080). Additional command arguments are passed directly to `llama-server`.
+```sh
+just pkg install
+# Or by target (all|ggml|cpu|cuda|llama):
+just install all
+just install llama
+```
 
-The local package cache currently holds split packages built at upstream commit `b79696f1f556cb30b0c184838115007d929baca8`. Run `just verify` to check shell scripts, `justfile` formatting, and `.SRCINFO` consistency.
+Both fetch and build current upstream HEAD before invoking `sudo pacman -U`. To install an existing build, use `just list` for the exact archive paths under `arch/pkg/` and pass the matching split packages to `sudo pacman -U`. The packages conflict with separately packaged `llama.cpp`/`ggml` variants they replace, including `ggml-cuda` and `ggml-vulkan`.
+
+Installation does not restart an existing server. A process already running can retain its old loaded binaries and libraries until restarted.
+
+## Start the server
+
+```sh
+llama-server -m /path/model.gguf -ngl 99 -fa on -t 16 \
+  -c 8192 --parallel 1 --jinja --host 127.0.0.1 --port 8080
+```
+
+For vision, add `--mmproj /path/matching-mmproj.gguf`. Use the projector belonging to the model. Input formats and modalities depend on upstream model support. The package includes `llama-mtmd-cli` for direct multimodal checks and an optional dependency on `ffmpeg` for video input.
+
+```sh
+llama-server --version
+llama-server --list-devices
+llama-server --help
+```
+
+Help output is the reference for flags accepted by that build of moving upstream HEAD.
+
+On a multi-GPU system, use `nvidia-smi -L` to find the GPU UUID, then set `CUDA_VISIBLE_DEVICES=<GPU-UUID>` before the command to restrict inference to that card. If you use multiple GPUs, check layer and KV placement in the startup logs.
+
+## Check the API
+
+After the server starts, check readiness, model discovery, and text completion.
+
+```sh
+curl -fsS http://127.0.0.1:8080/health
+curl -fsS http://127.0.0.1:8080/v1/models
+curl -fsS http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Say hello in one sentence."}],"max_tokens":64,"temperature":0}'
+```
+
+With a vision model and its projector loaded, use a local PNG to check image input.
+
+```sh
+python - <<'PYIMAGE' | curl -fsS http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' --data-binary @-
+import base64, json
+from pathlib import Path
+
+image = base64.b64encode(Path("image.png").read_bytes()).decode()
+print(json.dumps({
+    "messages": [{"role": "user", "content": [
+        {"type": "text", "text": "Describe this image briefly."},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + image}}
+    ]}],
+    "max_tokens": 256,
+    "temperature": 0
+}))
+PYIMAGE
+```
+
+Use the MIME type matching the image format and check that the response describes the actual image.
+
+## Optional systemd service
+
+The package installs `llama.cpp.service` and backs up `/etc/conf.d/llama.cpp` as a package configuration file. Set `LLAMA_ARGS` there, for example:
+
+```sh
+LLAMA_ARGS="--model /path/to/model.gguf --ctx-size 8192 --parallel 1 --n-gpu-layers 99 --flash-attn on --threads 16 --jinja --host 127.0.0.1 --port 8080"
+```
+
+Use literal arguments and paths in this environment file. Shell substitutions are unavailable. The included service has no `User=` directive and runs with system-service defaults. Review the unit if you need a dedicated service account or different runtime restrictions.
+
+```sh
+sudo systemctl enable --now llama.cpp.service
+systemctl status llama.cpp.service
+journalctl -u llama.cpp.service -f
+# After changing LLAMA_ARGS or installing a new package:
+sudo systemctl restart llama.cpp.service
+```
+
+Enable or start the service explicitly after package installation.
+
+## Build output and cleanup
+
+| Path | Contents |
+| --- | --- |
+| `arch/src/llama.cpp-git/` | Shallow upstream Git mirror |
+| `arch/src/build/llama.cpp-git/src/` | makepkg checkout and CMake build tree |
+| `arch/src/build/llama.cpp-git/src/build/bin/` | Uninstalled binaries and libraries |
+| `arch/src/build/llama.cpp-git/pkg/` | Package staging |
+| `arch/pkg/` | Finished Arch packages |
+
+Uninstalled build-tree binaries are useful for testing before installation. An extracted package may need `LD_LIBRARY_PATH` pointing to its extracted `usr/lib`; prefer a normal package installation for regular operation.
+
+```sh
+just clean
+```
+
+This removes the build tree, staging, and finished archives. The upstream Git mirror stays in `arch/src/`. Preserve any package you need for rollback before cleaning.
+
+## Experimental patches
+
+The [patch directory](patch/README.md) contains experimental ports, their upstream revisions, and test results. The package recipes track unpatched upstream HEAD.

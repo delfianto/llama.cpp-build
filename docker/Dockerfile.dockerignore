@@ -1,6 +1,0 @@
-*
-!.cache/
-!.cache/docker/
-!.cache/docker/llama.cpp-cuda-git-*.pkg.tar.zst
-!docker/
-!docker/entrypoint.sh

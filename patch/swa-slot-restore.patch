@@ -1,0 +1,113 @@
+diff --git a/src/llama-kv-cache-iswa.cpp b/src/llama-kv-cache-iswa.cpp
+index 8ce8e0165f4d..3078b921378e 100644
+--- a/src/llama-kv-cache-iswa.cpp
++++ b/src/llama-kv-cache-iswa.cpp
+@@ -103,6 +103,10 @@ llama_kv_cache_iswa::llama_kv_cache_iswa(
+             model, no_alloc, hparams, type_k, type_v,
+             v_trans, offload, unified, size_swa, n_seq_max,
+             hparams.n_swa, hparams.swa_type, mem_other_swa, filter_swa, reuse, share);
++
++    if (swa_full) {
++        kv_swa->set_swa_keep_all(true);
++    }
+ }
+ 
+ void llama_kv_cache_iswa::clear(bool data) {
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 7acee2363e27..60456cde0ac4 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -1092,12 +1092,12 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
+                     if (!can_use) {
+                         const llama_seq_id seq_id_cell = cells.seq_get(idx);
+ 
+-                        // SWA mask
+-                        if (llama_hparams::is_masked_swa(n_swa, swa_type, pos_cell, cells.seq_pos_max(seq_id_cell) + 1)) {
++                        // SWA mask (never recycle masked cells in a full-size SWA cache)
++                        if (!swa_keep_all && llama_hparams::is_masked_swa(n_swa, swa_type, pos_cell, cells.seq_pos_max(seq_id_cell) + 1)) {
+                             can_use = true;
+                         }
+                     }
+-                } else if (!can_use && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
++                } else if (!can_use && !swa_keep_all && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
+                     const llama_pos pos_cell = cells.pos_get(idx);
+                     const auto &    seq_set  = cells.seq_get_all(idx);
+ 
+@@ -2414,8 +2414,8 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
+             add_cell = add_cell && !cells.is_empty(i);
+             add_cell = add_cell && (seq_id == -1 || cells.seq_has(i, seq_id));
+ 
+-            // check the cell is not SWA-masked
+-            if (add_cell && seq_id != -1) {
++            // check the cell is not SWA-masked (a full-size SWA cache writes every cell)
++            if (add_cell && seq_id != -1 && !swa_keep_all) {
+                 const bool is_masked = llama_hparams::is_masked_swa(n_swa, swa_type, cells.pos_get(i), cells.seq_pos_max(seq_id));
+ 
+                 add_cell = !is_masked;
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index bf14ad6f2e18..5b25e3831b39 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -153,6 +153,9 @@ class llama_kv_cache : public llama_memory_i {
+     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
+     void state_read (llama_io_read_i  & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) override;
+ 
++    // see swa_keep_all
++    void set_swa_keep_all(bool value) { swa_keep_all = value; }
++
+     //
+     // llama_kv_cache specific API
+     //
+@@ -301,6 +304,9 @@ class llama_kv_cache : public llama_memory_i {
+     const uint32_t n_seq_max = 1;
+     const uint32_t n_stream  = 1;
+ 
++    // full-size SWA cache (--swa-full): do not recycle or skip cells outside the window, the attention mask still uses n_swa
++    bool swa_keep_all = false;
++
+     // SWA
+     const uint32_t n_swa = 0;
+ 
+diff --git a/tools/server/tests/unit/test_slot_save.py b/tools/server/tests/unit/test_slot_save.py
+index 70d06c2a98cc..da1cef6863eb 100644
+--- a/tools/server/tests/unit/test_slot_save.py
++++ b/tools/server/tests/unit/test_slot_save.py
+@@ -924,3 +924,38 @@ def run(other_prompt_first):
+ 
+     assert cached["cache_n"]  == direct["cache_n"]
+     assert cached["prompt_n"] == direct["prompt_n"]
++
++
++# with --swa-full the saved state holds every cell, so a restored slot can branch deeper than the window
++def test_slot_restore_swa_full_branch_beyond_window(swa_window_server):
++    server = swa_window_server
++    server.swa_full = True
++    server.cache_ram = 0
++    server.start()
++
++    common = tokenize(server, SWA_PROMPT)
++    prompt_a = common + tokenize(server, " The first ending of this story is a happy one." * 10)
++    prompt_b = common + tokenize(server, " But the second ending was different and sad." * 10)
++    assert len(prompt_a) - len(common) > 64  # the branch point is outside the SWA window of the saved state
++
++    # the live divergence is the reference: prompt_b reuses the common prefix of prompt_a
++    swa_next(server, 1, prompt_a)
++    live = swa_next(server, 1, prompt_b)
++    assert 0 < live["cache_n"] < len(prompt_b)
++
++    res = server.make_request("POST", "/slots/1?action=erase")
++    assert res.status_code == 200
++
++    swa_next(server, 1, prompt_a)
++    res = server.make_request("POST", "/slots/1?action=save", data={"filename": "swa_full_slot1.bin"})
++    assert res.status_code == 200
++    assert res.body["n_saved"] > 0
++
++    # fill the slot with an unrelated prompt, then bring the saved state back
++    swa_next(server, 1, tokenize(server, "Once upon a time " * 60))
++    res = server.make_request("POST", "/slots/1?action=restore", data={"filename": "swa_full_slot1.bin"})
++    assert res.status_code == 200
++
++    restored = swa_next(server, 1, prompt_b)
++    assert restored["cache_n"]  == live["cache_n"]
++    assert restored["prompt_n"] == live["prompt_n"]

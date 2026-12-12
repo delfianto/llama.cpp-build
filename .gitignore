@@ -1,7 +1,4 @@
-.cache/
 .env
 *.log
-arch/src/
-arch/pkg/
-arch/llama.cpp-git/
-arch/*.pkg.tar.*
+/arch/src/
+/arch/pkg/

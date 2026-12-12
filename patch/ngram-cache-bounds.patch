@@ -1,0 +1,88 @@
+diff --git a/common/ngram-cache.cpp b/common/ngram-cache.cpp
+index 419a0ebc9833..9eaceeb1418e 100644
+--- a/common/ngram-cache.cpp
++++ b/common/ngram-cache.cpp
+@@ -170,6 +170,10 @@ void common_ngram_cache_draft(
+         std::vector<common_ngram> ngrams_cd;
+         for (int ngram_size_cd = ngram_min; ngram_size_cd <= ngram_max; ++ngram_size_cd) {
+             const int ngram_start_cd = inp_size-ngram_size_cd + draft.size()-1;
++            if (ngram_start_cd < 0) {
++                // not enough tokens yet for this ngram size or any larger one
++                break;
++            }
+             common_ngram ngram_cd;
+             for (int j = ngram_start_cd; j < ngram_start_cd + ngram_size_cd; ++j) {
+                 ngram_cd.tokens[j-ngram_start_cd] = get_token(inp, draft, j);
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 36703127a060..6ccbf813b67e 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -284,6 +284,7 @@ llama_build_and_test(test-chat-template.cpp  LABEL behavior)
+ # debug tool for chat template differential analysis (not registered as a test, run it manually)
+ llama_build(test-chat-analysis.cpp)
+ llama_build_and_test(test-log.cpp  LABEL behavior)
++llama_build_and_test(test-ngram-cache.cpp  LABEL "main behavior")
+ llama_build_and_test(
+     test-peg-parser.cpp
+     peg-parser/simple-tokenize.cpp
+diff --git a/tests/test-ngram-cache.cpp b/tests/test-ngram-cache.cpp
+new file mode 100644
+index 000000000000..244af67435b7
+--- /dev/null
++++ b/tests/test-ngram-cache.cpp
+@@ -0,0 +1,55 @@
++#include "ngram-cache.h"
++
++#ifdef NDEBUG
++#undef NDEBUG
++#endif
++
++#include <cassert>
++#include <cstdio>
++#include <vector>
++
++// drafting with fewer tokens than LLAMA_NGRAM_MAX must not read before the start of inp
++static void test_short_input_empty_caches() {
++    for (int n_inp = 1; n_inp <= LLAMA_NGRAM_MAX; ++n_inp) {
++        std::vector<llama_token> inp;
++        for (int i = 0; i < n_inp; ++i) {
++            inp.push_back(100 + i);
++        }
++        std::vector<llama_token> draft = { inp.back() };
++
++        common_ngram_cache nc_context;
++        common_ngram_cache nc_dynamic;
++        common_ngram_cache nc_static;
++
++        common_ngram_cache_draft(inp, draft, 8, LLAMA_NGRAM_MIN, LLAMA_NGRAM_MAX, nc_context, nc_dynamic, nc_static);
++
++        assert(draft.size() == 1);
++    }
++}
++
++// a short input still drafts from the ngram sizes that fit, and larger sizes are used once the draft grows
++static void test_short_input_drafts() {
++    std::vector<llama_token> seq = { 1, 2, 3, 1, 2, 3, 1, 2, 3 };
++
++    common_ngram_cache nc_context;
++    common_ngram_cache nc_dynamic;
++    common_ngram_cache nc_static;
++    common_ngram_cache_update(nc_context, LLAMA_NGRAM_MIN, LLAMA_NGRAM_MAX, seq, seq.size(), false);
++
++    std::vector<llama_token> inp   = { 1, 2 };
++    std::vector<llama_token> draft = { 2 };
++
++    common_ngram_cache_draft(inp, draft, 4, LLAMA_NGRAM_MIN, LLAMA_NGRAM_MAX, nc_context, nc_dynamic, nc_static);
++
++    const std::vector<llama_token> expected = { 2, 3, 1, 2, 3 };
++    assert(draft == expected);
++}
++
++int main() {
++    test_short_input_empty_caches();
++    test_short_input_drafts();
++
++    printf("OK\n");
++
++    return 0;
++}

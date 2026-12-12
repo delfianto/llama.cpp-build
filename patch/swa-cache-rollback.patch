@@ -1,0 +1,151 @@
+diff --git a/src/llama-kv-cache-iswa.cpp b/src/llama-kv-cache-iswa.cpp
+index 8ce8e0165f4d..4af966122908 100644
+--- a/src/llama-kv-cache-iswa.cpp
++++ b/src/llama-kv-cache-iswa.cpp
+@@ -47,7 +47,7 @@ llama_kv_cache_iswa::llama_kv_cache_iswa(
+            llama_memory_t   mem_other,
+     const layer_filter_cb & filter,
+     const  layer_reuse_cb & reuse,
+-    const  layer_share_cb & share) : unified(unified) {
++    const  layer_share_cb & share) : unified(unified), n_swa(swa_full ? 0 : hparams.n_swa) {
+ 
+     // chain filters
+     const layer_filter_cb filter_base = [&](int32_t il) {
+@@ -111,6 +111,15 @@ void llama_kv_cache_iswa::clear(bool data) {
+ }
+ 
+ bool llama_kv_cache_iswa::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
++    // the SWA cache reuses the cells of masked positions (swa_full == false), so after a cut at p0 the next token
++    // needs the positions [p0 - n_swa + 1, p0) to still be present - otherwise the removal cannot be satisfied
++    if (n_swa > 0 && seq_id >= 0 && p0 > 0 && (p1 < 0 || p1 > kv_swa->seq_pos_max(seq_id))) {
++        const llama_pos pos_min = kv_swa->seq_pos_min(seq_id);
++        if (pos_min >= 0 && pos_min > std::max<llama_pos>(0, p0 - (llama_pos) n_swa + 1)) {
++            return false;
++        }
++    }
++
+     bool res = true;
+ 
+     res = res & kv_base->seq_rm(seq_id, p0, p1);
+diff --git a/src/llama-kv-cache-iswa.h b/src/llama-kv-cache-iswa.h
+index 65aba2af7aa5..7e366d534d45 100644
+--- a/src/llama-kv-cache-iswa.h
++++ b/src/llama-kv-cache-iswa.h
+@@ -93,6 +93,9 @@ class llama_kv_cache_iswa : public llama_memory_i {
+ private:
+     const bool unified;
+ 
++    // 0 when swa_full is enabled
++    const uint32_t n_swa;
++
+     std::unique_ptr<llama_kv_cache> kv_base;
+     std::unique_ptr<llama_kv_cache> kv_swa;
+ };
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 6a681afc6bbe..552dfab43f63 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -251,6 +251,16 @@ set_tests_properties(test-generate-models PROPERTIES
+     FIXTURES_SETUP generate-models
+ )
+ 
++llama_build(test-memory-iswa-seq-rm.cpp)
++llama_test(
++    test-memory-iswa-seq-rm
++    LABEL "main behavior"
++    ARGS "${MODEL_DIR}/gemma3-dense.gguf"
++)
++set_tests_properties(test-memory-iswa-seq-rm PROPERTIES
++    FIXTURES_REQUIRED generate-models
++)
++
+ # Target model for test-speculative-rejection-sampling
+ set(SPEC_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-speculative-models/target")
+ file(MAKE_DIRECTORY "${SPEC_TARGET_DIR}")
+diff --git a/tests/test-memory-iswa-seq-rm.cpp b/tests/test-memory-iswa-seq-rm.cpp
+new file mode 100644
+index 000000000000..2c4485b5b48d
+--- /dev/null
++++ b/tests/test-memory-iswa-seq-rm.cpp
+@@ -0,0 +1,81 @@
++// check that llama_memory_seq_rm() reports failure when the SWA cache can no longer satisfy a removal
++// usage: test-memory-iswa-seq-rm <model with SWA layers, e.g. gemma3-dense.gguf from test-llama-archs -o>
++
++#include "llama.h"
++
++#include <cstdio>
++#include <vector>
++
++#define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #cond); return 1; } } while (0)
++
++int main(int argc, char ** argv) {
++    if (argc != 2) {
++        fprintf(stderr, "usage: %s <model.gguf>\n", argv[0]);
++        return 1;
++    }
++
++    llama_backend_init();
++
++    llama_model_params mparams = llama_model_default_params();
++    mparams.devices = nullptr;
++    llama_model * model = llama_model_load_from_file(argv[1], mparams);
++    CHECK(model != nullptr);
++
++    const int32_t n_swa = llama_model_n_swa(model);
++    CHECK(n_swa > 0);
++
++    llama_context_params cparams = llama_context_default_params();
++    cparams.n_ctx    = 1024;
++    cparams.n_batch  = 16;
++    cparams.n_ubatch = 16;
++    cparams.swa_full = false;
++    llama_context * ctx = llama_init_from_model(model, cparams);
++    CHECK(ctx != nullptr);
++
++    llama_memory_t mem = llama_get_memory(ctx);
++    const int32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
++
++    // fill well past the size of the SWA cache so that early SWA cells get reused
++    const int32_t n_tokens = 768;
++    llama_batch batch = llama_batch_init(cparams.n_batch, 0, 1);
++    for (int32_t pos = 0; pos < n_tokens; ) {
++        batch.n_tokens = 0;
++        for (uint32_t i = 0; i < cparams.n_batch && pos < n_tokens; i++, pos++) {
++            batch.token   [batch.n_tokens]    = pos % n_vocab;
++            batch.pos     [batch.n_tokens]    = pos;
++            batch.n_seq_id[batch.n_tokens]    = 1;
++            batch.seq_id  [batch.n_tokens][0] = 0;
++            batch.logits  [batch.n_tokens]    = false;
++            batch.n_tokens++;
++        }
++        CHECK(llama_decode(ctx, batch) == 0);
++    }
++    llama_batch_free(batch);
++
++    const llama_pos pos_min = llama_memory_seq_pos_min(mem, 0);
++    const llama_pos pos_max = llama_memory_seq_pos_max(mem, 0);
++    fprintf(stderr, "n_swa = %d, pos_min = %d, pos_max = %d\n", n_swa, pos_min, pos_max);
++    CHECK(pos_max == n_tokens - 1);
++    CHECK(pos_min > n_swa);
++
++    // cutting into overwritten SWA rows must fail and leave the sequence untouched
++    CHECK(!llama_memory_seq_rm(mem, 0, pos_min - 1, -1));
++    CHECK(llama_memory_seq_pos_max(mem, 0) == pos_max);
++
++    // a cut that keeps the last n_swa - 1 positions available is fine
++    const llama_pos p0 = pos_max - 4;
++    CHECK(p0 - n_swa + 1 >= pos_min);
++    CHECK(llama_memory_seq_rm(mem, 0, p0, -1));
++    CHECK(llama_memory_seq_pos_max(mem, 0) == p0 - 1);
++
++    // removing the whole sequence always works
++    CHECK(llama_memory_seq_rm(mem, 0, -1, -1));
++    CHECK(llama_memory_seq_pos_max(mem, 0) == -1);
++
++    llama_free(ctx);
++    llama_model_free(model);
++    llama_backend_free();
++
++    fprintf(stderr, "OK\n");
++    return 0;
++}
