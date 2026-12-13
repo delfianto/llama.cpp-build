@@ -20,7 +20,7 @@ git -C /path/to/llama.cpp apply --check "$repo_root/patch/flashalign.patch"
 git -C /path/to/llama.cpp apply "$repo_root/patch/flashalign.patch"
 ```
 
-Use Aevonix's standalone launcher with the locally built binary and GGUF Python module. Its managed installer pins the original engine revision. The FlashAlign additions are AGPL-3.0-only and upstream llama.cpp is MIT. Keep the upstream license and Aevonix's notices with any redistribution. [Runtime setup and licenses](https://github.com/Aevonix/FlashAlign/tree/91ac473433d51372ccb44b5cbedfba8a5c511487/engines/llamacpp)
+Use Aevonix's standalone launcher with the locally built binary and GGUF Python module. Its managed installer pins the original engine revision. The FlashAlign additions are AGPL-3.0-only and upstream llama.cpp is MIT. Keep the upstream license and Aevonix's notices with any redistribution. The full licence is at [`../LICENSE-AGPL-3.0`](../LICENSE-AGPL-3.0) and the repository notice map is [`../NOTICE.md`](../NOTICE.md). [Runtime setup and licenses](https://github.com/Aevonix/FlashAlign/tree/91ac473433d51372ccb44b5cbedfba8a5c511487/engines/llamacpp)
 
 ### Shared draft compute buffers
 

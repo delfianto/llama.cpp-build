@@ -165,3 +165,15 @@ This removes the build tree, staging, and finished archives. The upstream Git mi
 ## Package patch series
 
 The [patch directory](patch/README.md) contains the local patches, their upstream revisions, and test results. `prepare()` in `arch/PKGBUILD` applies the `_patches` array in order and stops the build if a patch fails. The patch entries in `arch/` link to the files in `patch/` so makepkg can validate and include them as local sources. When updating the series, run `updpkgsums` from `arch/`, then `just srcinfo` from the repository root.
+
+## Licensing
+
+The build recipe and non-FlashAlign patches are MIT; see `LICENSE`. The
+FlashAlign patch is AGPL-3.0-only, copyright Aevonix Inc and contributors; see
+`LICENSE-AGPL-3.0`. Upstream llama.cpp remains MIT. `llama.cpp-git` declares
+both licences and installs the upstream and Aevonix notices under
+`/usr/share/licenses/llama.cpp-git/`.
+
+See [NOTICE.md](NOTICE.md) for the per-file licence map and redistribution
+notes. The root `LICENSE` does not relicense `patch/flashalign.patch`.
+
