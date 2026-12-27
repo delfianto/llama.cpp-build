@@ -73,25 +73,93 @@ index 93513c95ce63df0b22fb4d3fef31b1ab3041c2d2..b86766631c3a1987cc9c67390187d57b
          result.n_gpu_layers          = params_spec.n_gpu_layers;
          result.tensor_buft_overrides = params_spec.tensor_buft_overrides;
 diff --git a/src/llama-adapter.cpp b/src/llama-adapter.cpp
-index 824601ed6f6a0b6f75d7ca429090fd17bc58c65a..74b536dff209a6b9a99702726fc5c764a040b437 100644
+index 824601ed6f6a0b6f75d7ca429090fd17bc58c65a..d368b623d65a111f1a0fe5abdc6ef5cb1e971a91 100644
 --- a/src/llama-adapter.cpp
 +++ b/src/llama-adapter.cpp
 @@ -1,10 +1,12 @@
  #include "llama-adapter.h"
 +#include "llama-ext.h"
- 
+
  #include "llama-impl.h"
  #include "llama-mmap.h"
  #include "llama-model.h"
- 
+
  #include <map>
 +#include <cmath>
  #include <cassert>
  #include <cerrno>
  #include <cstring>
-@@ -214,11 +216,38 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -148,6 +150,67 @@ llama_adapter_lora_weight * llama_adapter_lora::get_weight(ggml_tensor * w) {
+     return nullptr;
+ }
+
++static bool flashalign_name_ends_with(const std::string & name, const std::string & suffix) {
++    return name.size() >= suffix.size() &&
++           name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
++}
++
++static bool flashalign_arch_supported(llm_arch arch) {
++    switch (arch) {
++        case LLM_ARCH_GEMMA4:
++        case LLM_ARCH_LLAMA:
++        case LLM_ARCH_MUSE_GLIMMER:
++        case LLM_ARCH_QWEN35:
++        case LLM_ARCH_QWEN35MOE:
++        case LLM_ARCH_QWEN4EXP:
++            return true;
++        default:
++            return false;
++    }
++}
++
++static bool flashalign_arch_requires_strengths(llm_arch arch) {
++    switch (arch) {
++        case LLM_ARCH_GEMMA4:
++        case LLM_ARCH_LLAMA:
++        case LLM_ARCH_MUSE_GLIMMER:
++        case LLM_ARCH_QWEN35MOE:
++        case LLM_ARCH_QWEN4EXP:
++            return true;
++        default:
++            return false;
++    }
++}
++
++static bool flashalign_site_supported(llm_arch arch, const std::string & name, bool is_token_embd) {
++    if (flashalign_name_ends_with(name, ".attn_output.weight") ||
++            flashalign_name_ends_with(name, ".ffn_down.weight")) {
++        return true;
++    }
++    switch (arch) {
++        case LLM_ARCH_QWEN35:
++        case LLM_ARCH_QWEN35MOE:
++        case LLM_ARCH_QWEN4EXP:
++            if (is_token_embd || flashalign_name_ends_with(name, ".ssm_out.weight")) {
++                return true;
++            }
++            break;
++        default:
++            break;
++    }
++    switch (arch) {
++        case LLM_ARCH_QWEN35MOE:
++        case LLM_ARCH_QWEN4EXP:
++            if (flashalign_name_ends_with(name, ".ffn_down_shexp.weight")) {
++                return true;
++            }
++            break;
++        default:
++            break;
++    }
++    return arch == LLM_ARCH_QWEN4EXP && flashalign_name_ends_with(name, ".ple_value.weight");
++}
++
+ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama_adapter_lora & adapter) {
+     ggml_context * ctx_init;
+     gguf_init_params meta_gguf_params = {
+@@ -214,11 +277,38 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
          }
- 
+
          auto adapter_type = get_kv_str(llm_kv(LLM_KV_ADAPTER_TYPE));
 -        if (adapter_type != "lora") {
 -            throw std::runtime_error("expect adapter.type to be 'lora', but got: " + adapter_type);
@@ -99,8 +167,8 @@ index 824601ed6f6a0b6f75d7ca429090fd17bc58c65a..74b536dff209a6b9a99702726fc5c764
 +        if (adapter_type != "lora" && !adapter.output_projection) {
 +            throw std::runtime_error("unsupported adapter.type: " + adapter_type);
 +        }
-+        if (adapter.output_projection && model.arch != LLM_ARCH_QWEN35 && model.arch != LLM_ARCH_GEMMA4) {
-+            throw std::runtime_error("FlashAlign projection package supports qwen35 and gemma4 only");
++        if (adapter.output_projection && !flashalign_arch_supported(model.arch)) {
++            throw std::runtime_error("FlashAlign projection package supports gemma4, llama, muse-glimmer, qwen35, qwen35moe and qwen4exp only");
 +        }
 +
 +        if (adapter.output_projection) {
@@ -114,23 +182,23 @@ index 824601ed6f6a0b6f75d7ca429090fd17bc58c65a..74b536dff209a6b9a99702726fc5c764
 +            if (adapter.output_projection_version != 1 && adapter.output_projection_version != 2) {
 +                throw std::runtime_error("unsupported FlashAlign projection version");
 +            }
-+            if (model.arch == LLM_ARCH_GEMMA4 && adapter.output_projection_version != 2) {
-+                throw std::runtime_error("Gemma FlashAlign projections require explicit site strengths");
++            if (adapter.output_projection && flashalign_arch_requires_strengths(model.arch) && adapter.output_projection_version != 2) {
++                throw std::runtime_error("FlashAlign projections for this architecture require explicit site strengths");
 +            }
 +            const int alpha_key = gguf_find_key(gguf_ctx, llm_kv(LLM_KV_ADAPTER_LORA_ALPHA).c_str());
 +            if (alpha_key < 0 || gguf_get_kv_type(gguf_ctx, alpha_key) != GGUF_TYPE_FLOAT32) {
 +                throw std::runtime_error("invalid FlashAlign alpha metadata");
 +            }
          }
- 
+
          adapter.alpha = get_kv_f32(llm_kv(LLM_KV_ADAPTER_LORA_ALPHA));
 +        if (adapter.output_projection && adapter.alpha != 0.0f) {
 +            throw std::runtime_error("FlashAlign projections require zero LoRA alpha");
 +        }
- 
+
          // parse alora invocation sequence vector
          const auto & key = llm_kv(LLM_KV_ADAPTER_ALORA_INVOCATION_TOKENS);
-@@ -288,6 +317,9 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -288,6 +378,9 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
                  ab_map[name].b = cur;
              }
          } else if (str_endswith(name, "_norm.weight")) {
@@ -140,10 +208,10 @@ index 824601ed6f6a0b6f75d7ca429090fd17bc58c65a..74b536dff209a6b9a99702726fc5c764
              // TODO: add support for norm vector
              // for now, we don't really care because most adapters still work fine without it
              continue;
-@@ -296,6 +328,10 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -296,6 +389,10 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
          }
      }
- 
+
 +    if (adapter.output_projection && ab_map.empty()) {
 +        throw std::runtime_error("FlashAlign projection has no sites");
 +    }
@@ -151,15 +219,14 @@ index 824601ed6f6a0b6f75d7ca429090fd17bc58c65a..74b536dff209a6b9a99702726fc5c764
      // get extra buffer types of the CPU
      // TODO: a more general solution for non-CPU extra buft should be implemented in the future
      //       ref: https://github.com/ggml-org/llama.cpp/pull/12593#pullrequestreview-2718659948
-@@ -361,7 +397,30 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
- 
+@@ -361,7 +458,29 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+
          ggml_context * dev_ctx = ctx_for_buft(buft);
          // validate tensor shape
 -        if (is_token_embd) {
 +        if (adapter.output_projection) {
 +            const int64_t width = is_token_embd ? model_tensor->ne[0] : model_tensor->ne[1];
-+            const bool site = str_endswith(name, ".attn_output.weight") || str_endswith(name, ".ffn_down.weight") ||
-+                              (model.arch == LLM_ARCH_QWEN35 && (is_token_embd || str_endswith(name, ".ssm_out.weight")));
++            const bool site = flashalign_site_supported(model.arch, name, is_token_embd);
 +            const std::string scale_name = "flashalign.projection.scale." + name;
 +            const int scale_key = gguf_find_key(ctx_gguf.get(), scale_name.c_str());
 +            if (adapter.output_projection_version == 2) {
@@ -183,15 +250,15 @@ index 824601ed6f6a0b6f75d7ca429090fd17bc58c65a..74b536dff209a6b9a99702726fc5c764
              // expect B to be non-transposed, A and B are flipped; see llm_build_inp_embd()
              if (model_tensor->ne[0] != w.b->ne[1] || model_tensor->ne[1] != w.a->ne[1]) {
                  throw std::runtime_error("tensor '" + name + "' has incorrect shape (hint: maybe wrong base model?)");
-@@ -381,6 +440,7 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -381,6 +500,7 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
          ggml_set_name(tensor_a, w.a->name);
          ggml_set_name(tensor_b, w.b->name);
          adapter.ab_map[name] = llama_adapter_lora_weight(tensor_a, tensor_b);
 +        adapter.ab_map[name].output_projection_scale = w.output_projection_scale;
      }
- 
+
      // allocate tensors / buffers and zero
-@@ -418,6 +478,28 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -418,6 +538,28 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
              auto dev  = it.second;
              set_tensor(orig.a, dev.a);
              set_tensor(orig.b, dev.b);
@@ -219,8 +286,8 @@ index 824601ed6f6a0b6f75d7ca429090fd17bc58c65a..74b536dff209a6b9a99702726fc5c764
 +            }
          }
      }
- 
-@@ -525,3 +607,11 @@ const llama_token * llama_adapter_get_alora_invocation_tokens(const llama_adapte
+
+@@ -525,3 +667,11 @@ const llama_token * llama_adapter_get_alora_invocation_tokens(const llama_adapte
      GGML_ASSERT(adapter);
      return adapter->alora_invocation_tokens.data();
  }
@@ -237,9 +304,9 @@ index f0b1e50f81695e9b1ef11bbd2db277fc1a921add..cc1292705adc9f51d2191ccf070cb503
 --- a/src/llama-adapter.h
 +++ b/src/llama-adapter.h
 @@ -4,6 +4,9 @@
- 
+
  #include "ggml-cpp.h"
- 
+
 +#include <cmath>
 +#include <atomic>
 +#include <limits>
@@ -249,7 +316,7 @@ index f0b1e50f81695e9b1ef11bbd2db277fc1a921add..cc1292705adc9f51d2191ccf070cb503
 @@ -45,9 +48,23 @@ using llama_adapter_cvec_ptr = std::shared_ptr<llama_adapter_cvec>;
  // llama_adapter_lora
  //
- 
+
 +inline bool llama_adapter_projection_scale_valid(float scale) {
 +    return std::isfinite(scale) && scale > 0.0f && scale <= std::numeric_limits<float>::max()/2.0f;
 +}
@@ -267,26 +334,26 @@ index f0b1e50f81695e9b1ef11bbd2db277fc1a921add..cc1292705adc9f51d2191ccf070cb503
      ggml_tensor * a = nullptr;
      ggml_tensor * b = nullptr;
 +    float output_projection_scale = 1.0f;
- 
+
      // get actual scale based on rank and alpha
      float get_scale(float alpha, float adapter_scale) const {
 @@ -61,6 +78,9 @@ struct llama_adapter_lora_weight {
  };
- 
+
  struct llama_adapter_lora {
 +    // Process-local generations never recycle when an allocator reuses a pointer.
 +    inline static std::atomic<uint64_t> next_generation{0};
 +    const uint64_t cache_generation = ++next_generation;
      llama_model * model = nullptr;
- 
+
      // map tensor name to lora_a_b
 @@ -70,6 +90,8 @@ struct llama_adapter_lora {
      std::vector<ggml_backend_buffer_ptr> bufs;
- 
+
      float alpha;
 +    bool output_projection = false;
 +    uint32_t output_projection_version = 1;
- 
+
      // gguf metadata
      std::unordered_map<std::string, std::string> gguf_kv;
 diff --git a/src/llama-ext.h b/src/llama-ext.h
@@ -294,7 +361,7 @@ index 2dbe9fa2d7a1447e44dbe0e3a373f7d472638e49..e35f1c2e01a07c19209553d4580e95da
 --- a/src/llama-ext.h
 +++ b/src/llama-ext.h
 @@ -176,3 +176,7 @@ LLAMA_API uint32_t llama_model_n_tokens_delay(const struct llama_model * model);
- 
+
  // each sequence is paired with an unconditional one at n_seq_max / 2 + seq_id, in a unified KV cache
  LLAMA_API bool llama_model_classifier_free_guidance(const struct llama_model * model);
 +
@@ -308,7 +375,7 @@ index 89b34c2aba4c8bc54be0e23df92d1b22ab2b52d2..52a601b134bb4939bd90cd8c0d9e4e4e
 @@ -1927,6 +1927,13 @@ ggml_tensor * llm_graph_context::build_lora_mm(
          const float adapter_scale = lora.second;
          const float scale = lw->get_scale(lora.first->alpha, adapter_scale);
- 
+
 +        if (lora.first->output_projection) {
 +            // A tied vocabulary head is not an embedding lookup.
 +            if (strcmp(w->name, "token_embd.weight") == 0) continue;
@@ -322,7 +389,7 @@ index 89b34c2aba4c8bc54be0e23df92d1b22ab2b52d2..52a601b134bb4939bd90cd8c0d9e4e4e
 @@ -2908,6 +2915,11 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
              const float adapter_scale = lora.second;
              const float scale = lw->get_scale(lora.first->alpha, adapter_scale);
- 
+
 +            if (lora.first->output_projection) {
 +                cur = llama_adapter_project_output(ctx0, cur, lw->a, lw->b, adapter_scale * lw->output_projection_scale);
 +                continue;
@@ -601,18 +668,18 @@ index e828ecdfdec329926bd5a2b589346c3b856b9c1a..e527a92b7344318dc52dd4bf75eed803
 --- a/tools/server/server-common.cpp
 +++ b/tools/server/server-common.cpp
 @@ -10,6 +10,8 @@
- 
+
  #include "server-common.h"
- 
+
 +#include "../../src/llama-ext.h"
 +
  #include <cpp-httplib/httplib.h>
- 
+
  #include <algorithm>
 @@ -317,6 +319,16 @@ bool lora_should_clear_cache(
          return false;
      }
- 
+
 +    // A projection affects the entire prefix, including when its scale is negative.
 +    const auto has_projection = [](const std::vector<common_adapter_lora_info> & adapters) {
 +        return std::any_of(adapters.begin(), adapters.end(), [](const common_adapter_lora_info & entry) {
@@ -631,7 +698,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -15,9 +15,11 @@
- 
+
  #include "build-info.h"
  #include "common.h"
 +#include "flashalign-ownership.h"
@@ -651,13 +718,13 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
 +extern "C" {
 +#include "../../vendor/hash/sha256/sha256.h"
 +}
- 
+
  // fix problem with std::min and std::max
  #if defined(_WIN32)
 @@ -47,6 +54,36 @@
- 
+
  constexpr int HTTP_POLLING_SECONDS = 1;
- 
+
 +static std::string flashalign_file_hash(const std::string & path) {
 +    const auto status = std::filesystem::symlink_status(path);
 +    if (!std::filesystem::is_regular_file(status) || std::filesystem::file_size(path) > 512ull*1024*1024) {
@@ -693,16 +760,16 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
          const auto mcaps = mtmd_get_cap_from_file(params.mmproj.path.c_str());
 @@ -400,6 +437,7 @@ struct server_slot {
          mem.seq_rm(id, -1, -1);
- 
+
          prompt.clear();
 +        prompt.lora.clear();
      }
- 
+
      std::vector<common_adapter_lora_info> lora;
 @@ -1112,6 +1150,122 @@ private:
- 
+
      common_params params_base;
- 
+
 +    struct flashalign_generation {
 +        llama_adapter_lora_ptr adapter;
 +        size_t index;
@@ -821,11 +888,11 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
 +
      // note: keep these alive - they determine the lifetime of the model, context, etc.
      common_init_result_ptr llama_init;
- 
+
 @@ -1179,6 +1333,12 @@ private:
          ctx_dft   = nullptr;
          model_dft = nullptr;
- 
+
 +        if (ctx_tgt && !flashalign_generations.empty()) {
 +            llama_synchronize(ctx_tgt);
 +            llama_set_adapters_lora(ctx_tgt, nullptr, 0, nullptr);
@@ -833,10 +900,10 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
 +            flashalign_generations.clear();
 +        }
          llama_init.reset();
- 
+
          ctx_tgt = nullptr;
 @@ -1948,7 +2108,12 @@ private:
- 
+
      // per-request lora if given, otherwise the global config
      std::vector<common_adapter_lora_info> get_task_lora(const server_task & task) const {
 -        return task.params.lora.empty() ? params_base.lora_adapters : construct_lora_list(task.params.lora);
@@ -847,7 +914,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
 +        }), loras.end());
 +        return loras;
      }
- 
+
      bool launch_slot_with_task(server_slot & slot, server_task && task) {
 @@ -1964,7 +2129,12 @@ private:
                  SLT_TRC(slot, "keeping cache for alora. %zu target loras\n", task_loras.size());
@@ -860,7 +927,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
 +                flashalign_graph_refs.insert(llama_adapter_cache_generation(entry.ptr));
 +            }
 +        }
- 
+
          // if using alora, make sure it's only a single one requested and active
          size_t alora_invocation_start = task.tokens.size();
 @@ -3029,6 +3199,10 @@ private:
@@ -930,12 +997,12 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
 +                    }
 +                } break;
          }
- 
+
          return true;
 @@ -6633,6 +6830,50 @@ void server_routes::init_routes() {
          return res;
      };
- 
+
 +    const char * admin_env = std::getenv("FLASHALIGN_INTERNAL_ADMIN_TOKEN");
 +    const std::string flashalign_admin_token = admin_env == nullptr ? "" : admin_env;
 +    this->post_flashalign_control = [this, flashalign_admin_token](const server_http_req & req) {
@@ -982,7 +1049,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
 +
      this->get_lora_adapters = [this](const server_http_req & req) {
          auto res = create_response();
- 
+
 diff --git a/tools/server/server-context.h b/tools/server/server-context.h
 index 25b8e23df3502a915808b69c1c38ffdb2d16b998..499d33eedd9fc129a2e6a19c8ec4b184edfbfdf5 100644
 --- a/tools/server/server-context.h
@@ -992,7 +1059,7 @@ index 25b8e23df3502a915808b69c1c38ffdb2d16b998..499d33eedd9fc129a2e6a19c8ec4b184
      server_http_context::handler_t get_lora_adapters;
      server_http_context::handler_t post_lora_adapters;
 +    server_http_context::handler_t post_flashalign_control;
- 
+
      // to be used in router mode
      json get_model_info() const;
 diff --git a/tools/server/server-task.cpp b/tools/server/server-task.cpp
@@ -1000,7 +1067,7 @@ index 9ba5faba47b7c5bcbb402af57eb7a5bb3c3e83a7..de6fc0974c487630d8131c069ee8df89
 --- a/tools/server/server-task.cpp
 +++ b/tools/server/server-task.cpp
 @@ -1731,10 +1731,9 @@ json server_task_result_slot_erase::to_json() {
- 
+
  json server_task_result_get_lora::to_json() {
      json result = json::array();
 -    for (size_t i = 0; i < loras.size(); ++i) {
@@ -1023,17 +1090,17 @@ index aa190ebaec2dff567a7ddc091cfbb410b4533652..92e1a2c61d78c16fed4dcb0933527e9c
 +    SERVER_TASK_TYPE_FLASHALIGN,
      SERVER_TASK_TYPE_TTS,
  };
- 
+
 @@ -249,6 +250,7 @@ struct server_task {
- 
+
      // used by SERVER_TASK_TYPE_SET_LORA
      std::map<int, float> set_lora; // mapping adapter ID -> scale
 +    json flashalign_control;
- 
+
      // used by SERVER_TASK_TYPE_TTS
      mtmd_helper::gen_audio::inp tts_inp;
 @@ -680,6 +682,7 @@ struct server_task_result_control : server_task_result {
- 
+
  struct server_task_result_get_lora : server_task_result {
      struct lora {
 +        size_t id;
