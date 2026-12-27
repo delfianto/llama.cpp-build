@@ -35,7 +35,7 @@ cmake -S "$source_dir" -B "$2" -G Ninja \
     -DGGML_CUDA_NCCL=ON \
     -DGGML_RPC=OFF \
     -DGGML_BLAS=OFF \
-    -DGGML_VULKAN=OFF \
+    -DGGML_VULKAN=ON \
     -DGGML_HIP=OFF \
     -DGGML_SYCL=OFF \
     -DGGML_OPENCL=OFF \

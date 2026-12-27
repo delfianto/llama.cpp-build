@@ -1,17 +1,17 @@
 # llama.cpp packages for Arch Linux
 
-Build native Arch Linux packages for llama.cpp with an AMD Zen 5 CPU backend and an NVIDIA CUDA backend. The recipe tracks upstream `master`, applies the local patch series, and produces three packages: `ggml-git`, `ggml-cuda-git`, and `llama.cpp-git`.
+Build native Arch Linux packages for llama.cpp with an AMD Zen 5 CPU backend, NVIDIA CUDA, and Vulkan GPU backends. The recipe tracks upstream `master`, applies the local patch series, and produces four packages: `ggml-git`, `ggml-cuda-git`, `ggml-vulkan-git`, and `llama.cpp-git`.
 
-The default profile targets AMD Zen 5 processors such as the Ryzen 9 9950X and NVIDIA GPUs with compute capability 8.6, 8.9, or 12.0, including the RTX 3060, RTX 4080, and RTX 50 series. Run the build commands from the repository root as your normal user.
+The default profile targets AMD Zen 5 processors such as the Ryzen 9 9950X and NVIDIA GPUs with compute capability 8.6, 8.9, or 12.0, including the RTX 3060, RTX 4080, and RTX 50 series. The Vulkan backend is cross-vendor and also covers AMD RDNA3/4 and Intel GPUs. Run the build commands from the repository root as your normal user.
 
 ## Dependencies and build
 
 ```sh
-sudo pacman -S --needed base-devel git just cmake ninja cuda nccl openssl
+sudo pacman -S --needed base-devel git just cmake ninja cuda nccl openssl vulkan-headers
 just pkg
 ```
 
-The [build profile](arch/build-config.sh) sets GCC `-O3`, `-march=znver5`, `-mtune=znver5`, a 512-bit vector preference, AVX-512/VBMI/VNNI/BF16, OpenMP, and LTO. CUDA targets are `86-real;89-real;120` (native SASS for RTX 3000 SM 86, RTX 4000 SM 89, and RTX 5000 SM 120, plus PTX `compute_120` for newer architectures). CUDA graphs, all supported Flash Attention KV quant combinations, NCCL, server/tools, and multimodal support are enabled. Other accelerator backends and RPC are disabled.
+The [build profile](arch/build-config.sh) sets GCC `-O3`, `-march=znver5`, `-mtune=znver5`, a 512-bit vector preference, AVX-512/VBMI/VNNI/BF16, OpenMP, and LTO. CUDA targets are `86-real;89-real;120` (native SASS for RTX 3000 SM 86, RTX 4000 SM 89, and RTX 5000 SM 120, plus PTX `compute_120` for newer architectures). CUDA graphs, all supported Flash Attention KV quant combinations, NCCL, Vulkan, server/tools, and multimodal support are enabled. Other accelerator backends and RPC are disabled. The Vulkan build fetches its pinned Shaderc/glslang/SPIRV-Tools sources with CMake FetchContent.
 
 The CPU backend handles tokenization, sampling, and operations that cannot be offloaded. The explicit Zen 5 flags specialize that backend even with `GGML_NATIVE=OFF`. llama.cpp selects CUDA MMQ or cuBLAS kernels at runtime.
 
@@ -25,15 +25,28 @@ BUILD_JOBS=8 just pkg
 
 ## Split packages
 
-`arch/PKGBUILD` builds three split packages:
+`arch/PKGBUILD` builds four split packages:
 
 | Package | Contents |
 | --- | --- |
 | `ggml-git` | `libggml.so`, `libggml-base.so`, Zen 5 `libggml-cpu.so`, headers, CMake config |
 | `ggml-cuda-git` | `libggml-cuda.so` (RTX 3000+ CUDA backend) |
+| `ggml-vulkan-git` | `libggml-vulkan.so` (AMD/Intel/NVIDIA Vulkan backend) |
 | `llama.cpp-git` | `llama-server`, CLI/quant/bench/mtmd tools, `libllama`, `libmtmd`, systemd unit |
 
-Both `just build [target]` and `just install [target]` accept `all` (default), `ggml`/`cpu`, `cuda`, or `llama`. Every build produces all split packages. The target selects which packages the install step uses.
+Both `just build [target]` and `just install [target]` accept `all` (default), `ggml`/`cpu`, `cuda`, `vulkan`, or `llama`. Every build produces all split packages. The target selects which packages the install step uses.
+
+### Vulkan / AMD RDNA3
+
+`ggml-vulkan-git` provides `/usr/lib/ggml/libggml-vulkan.so` and depends on `ggml-git` and `vulkan-icd-loader`; the vendor Vulkan driver is installed separately. For an AMD RX 7900 XT (RDNA3 / gfx1100), install Mesa RADV and verify device discovery:
+
+```sh
+sudo pacman -S --needed vulkan-radeon
+vulkaninfo --summary
+llama-server --list-devices
+```
+
+Use `--device Vulkan0` (or the matching Vulkan device index) to select it. CUDA and Vulkan backends can be installed together and selected per process with `--device`.
 
 `just pkg all` is shorthand for `just pkg build all`.
 
@@ -62,12 +75,12 @@ SRCDEST="$PWD/src" BUILDDIR="$PWD/src/build" PKGDEST="$PWD/pkg" makepkg
 
 ```sh
 just pkg install
-# Or by target (all|ggml|cpu|cuda|llama):
+# Or by target (all|ggml|cpu|cuda|vulkan|llama):
 just install all
 just install llama
 ```
 
-Both fetch and build current upstream HEAD before invoking `sudo pacman -U`. To install an existing build, use `just list` for the exact archive paths under `arch/pkg/` and pass the matching split packages to `sudo pacman -U`. The custom packages conflict with the corresponding Arch and CachyOS packages `ggml`, `ggml-cuda`, and `llama-cpp`.
+Both fetch and build current upstream HEAD before invoking `sudo pacman -U`. To install an existing build, use `just list` for the exact archive paths under `arch/pkg/` and pass the matching split packages to `sudo pacman -U`. The custom packages conflict with the corresponding Arch and CachyOS packages `ggml`, `ggml-cuda`, `ggml-vulkan`, and `llama-cpp`.
 
 Installation does not restart an existing server. A process already running can retain its old loaded binaries and libraries until restarted.
 

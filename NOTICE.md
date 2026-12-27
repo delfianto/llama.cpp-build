@@ -13,6 +13,7 @@ all. This is not legal advice.
 | `arch/flashalign.patch` | Symlink to the AGPL patch above |
 | `patch/flashalign.patch` | FlashAlign port, copyright Aevonix Inc and contributors, AGPL-3.0-only; includes local CalicoAlign architecture/site extensions under the same licence |
 | Upstream llama.cpp | MIT; its `LICENSE` is retained in built packages |
+| Vulkan backend build dependencies (Shaderc, glslang, SPIRV-Tools, SPIRV-Headers) | Built from pinned upstream sources during the Vulkan build: Apache-2.0 (Shaderc, SPIRV-Tools), BSD-3-Clause (glslang), and their upstream notices apply to the resulting `libggml-vulkan.so` |
 | Other `patch/*.patch` files | Diffs of upstream llama.cpp or PR changes; upstream MIT terms and authorship apply |
 
 `flashalign-LICENSE` and `flashalign-NOTICE.md` are fetched from the Aevonix

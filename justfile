@@ -23,17 +23,17 @@ fetch:
     git -C "{{ mirror }}" symbolic-ref HEAD refs/heads/master
     git -C "{{ mirror }}" log -1 --format='%h %s'
 
-# Build and optionally install split Arch packages (target: all|ggml|cpu|cuda|llama).
+# Build and optionally install split Arch packages (target: all|ggml|cpu|cuda|vulkan|llama).
 pkg action="build" target="": fetch
     #!/usr/bin/env bash
     set -euo pipefail
     export SRCDEST="{{ source_dir }}" PKGDEST="{{ package_dir }}" BUILDDIR="{{ build_dir }}"
     action={{ quote(action) }}
     target={{ quote(target) }}
-    usage='Usage: just pkg [build|install] [all|ggml|cpu|cuda|llama] (action defaults to build)'
+    usage='Usage: just pkg [build|install] [all|ggml|cpu|cuda|vulkan|llama] (action defaults to build)'
     if [[ -z $target ]]; then
         case $action in
-            all|ggml|cpu|cuda|llama) target=$action; action=build ;;
+            all|ggml|cpu|cuda|vulkan|llama) target=$action; action=build ;;
             *) target=all ;;
         esac
     fi
@@ -42,7 +42,7 @@ pkg action="build" target="": fetch
         *) echo "$usage" >&2; exit 2 ;;
     esac
     case $target in
-        all|ggml|cpu|cuda|llama) ;;
+        all|ggml|cpu|cuda|vulkan|llama) ;;
         *) echo "$usage" >&2; exit 2 ;;
     esac
     # makepkg's plain git fetch cannot update shallow roots in an existing checkout.
@@ -65,6 +65,9 @@ pkg action="build" target="": fetch
                 cuda)
                     [[ $base == ggml-git-* || $base == ggml-cuda-git-* ]] && selected+=("$p")
                     ;;
+                vulkan)
+                    [[ $base == ggml-git-* || $base == ggml-vulkan-git-* ]] && selected+=("$p")
+                    ;;
                 llama)
                     [[ $base == ggml-git-* || $base == llama.cpp-git-* ]] && selected+=("$p")
                     ;;
@@ -76,7 +79,7 @@ pkg action="build" target="": fetch
 # Build split packages (alias for `just pkg build`).
 build target="all": (pkg "build" target)
 
-# Build and install split packages (all, ggml/cpu, cuda, or llama).
+# Build and install split packages (all, ggml/cpu, cuda, vulkan, or llama).
 install target="all": (pkg "install" target)
 
 # Show expected split package filenames and build status.

@@ -3,16 +3,17 @@ pkgbase=llama.cpp-git
 pkgname=(
     ggml-git
     ggml-cuda-git
+    ggml-vulkan-git
     llama.cpp-git
 )
 pkgver=1798349421.a730967
 pkgrel=1
-pkgdesc='Patched llama.cpp HEAD split packages for Ryzen 9950X and RTX 3000+ CUDA (SM 86/89/120+)'
+pkgdesc='Patched llama.cpp HEAD split packages for Ryzen 9950X, RTX 3000+ CUDA (SM 86/89/120+) and Vulkan'
 arch=(x86_64)
 url='https://github.com/ggml-org/llama.cpp'
 license=(MIT)
 groups=(tc)
-makedepends=(cmake git ninja cuda nccl openssl)
+makedepends=(cmake git ninja cuda nccl openssl vulkan-headers)
 # The profile controls optimization and LTO, regardless of makepkg.conf defaults.
 options=(!buildflags !lto !debug)
 
@@ -36,7 +37,7 @@ source=('llama.cpp-git::git+https://github.com/ggml-org/llama.cpp.git#branch=mas
         "flashalign-LICENSE::${_flashalign_source}/LICENSE"
         "flashalign-NOTICE.md::${_flashalign_source}/NOTICE.md")
 sha256sums=('SKIP'
-            '249ff10100c5dd4651ccb0dee7cea6a1b539bcd69f6515780aaa71fbe337cff8'
+            'e895296079f429f75852dc8802759644112d6d6b4c1379733ebb25684ac9a53a'
             '53fa70cfe40cb8a3ca432590e4f76561df0f129a31b121c9b4b34af0da7c4d87'
             '0377d08a07bda056785981d3352ccd2dbc0387c4836f91fb73e6b790d836620d'
             'cef10c8126e2a06ffb751905c26a50809c208baa27788eb70b2684470d4f81bf'
@@ -78,7 +79,8 @@ build() {
 package_ggml-git() {
     pkgdesc='Patched ggml + CPU backend (HEAD) for Ryzen 9950X'
     depends=(gcc-libs glibc)
-    optdepends=('ggml-cuda-git: RTX 3000+ CUDA GPU backend')
+    optdepends=('ggml-cuda-git: RTX 3000+ CUDA GPU backend'
+                'ggml-vulkan-git: AMD/Intel/NVIDIA Vulkan GPU backend')
     provides=(ggml ggml-cpu)
     conflicts=(ggml)
 
@@ -102,12 +104,24 @@ package_ggml-cuda-git() {
     install -Dm644 "$srcdir/llama.cpp-git/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
 
+package_ggml-vulkan-git() {
+    pkgdesc='Upstream ggml Vulkan backend (HEAD) for AMD/Intel/NVIDIA GPUs'
+    depends=(ggml-git vulkan-icd-loader gcc-libs glibc)
+    provides=(ggml-vulkan)
+    conflicts=(ggml-vulkan)
+
+    install -dm755 "$pkgdir/usr/lib/ggml"
+    cp -a "$srcdir/stage/usr/lib/ggml"/libggml-vulkan*.so* "$pkgdir/usr/lib/ggml/"
+    install -Dm644 "$srcdir/llama.cpp-git/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
 package_llama.cpp-git() {
     pkgdesc='Patched llama.cpp HEAD for Ryzen 9950X, including multimodal tools'
     license=(MIT AGPL-3.0-only)
     depends=(ggml-git gcc-libs glibc openssl)
     optdepends=(
         'ggml-cuda-git: RTX 3000+ CUDA GPU backend'
+        'ggml-vulkan-git: AMD/Intel/NVIDIA Vulkan GPU backend'
         'ffmpeg: video input in multimodal tools'
     )
     provides=(llama-cpp)
