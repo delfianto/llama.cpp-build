@@ -5,7 +5,7 @@ pkgname=(
     ggml-cuda-git
     llama.cpp-git
 )
-pkgver=1797092597.e73bdeb
+pkgver=1798349421.a730967
 pkgrel=1
 pkgdesc='Patched llama.cpp HEAD split packages for Ryzen 9950X and RTX 3000+ CUDA (SM 86/89/120+)'
 arch=(x86_64)
@@ -26,10 +26,8 @@ _patches=(
     json-schema-grammar.patch
     swa-cache-rollback.patch
     swa-slot-restore.patch
-    responses-tool-completion.patch
     ngram-cache-bounds.patch
     recurrent-checkpoints.patch
-    shared-draft-buffers.patch
 )
 _flashalign_source='https://raw.githubusercontent.com/Aevonix/FlashAlign/91ac473433d51372ccb44b5cbedfba8a5c511487/engines/llamacpp'
 source=('llama.cpp-git::git+https://github.com/ggml-org/llama.cpp.git#branch=master'
@@ -41,18 +39,16 @@ sha256sums=('SKIP'
             '249ff10100c5dd4651ccb0dee7cea6a1b539bcd69f6515780aaa71fbe337cff8'
             '53fa70cfe40cb8a3ca432590e4f76561df0f129a31b121c9b4b34af0da7c4d87'
             '0377d08a07bda056785981d3352ccd2dbc0387c4836f91fb73e6b790d836620d'
-            '960a02db8a8a8e2395100338ddaaf3e052c924794b32550e4f49caef08a82115'
+            'cef10c8126e2a06ffb751905c26a50809c208baa27788eb70b2684470d4f81bf'
             '455b6a5715095ebf58866b0a325c9722b59cc1fcfd531d4147d87440b60148a5'
             'ef70301f615dfa9eecd3672dcf4b8d00075283f8760741027286c3f7cdb335d0'
             'e604657d48e648d88adbce7790e62393678561741e7379326330115e1e403da4'
-            '3777ef82af41870a4007b647039439cc4be76e1524775548e9fa141df52604c3'
+            '7ae4ca719e6457b59f4f858bed3a6fe0557eb8a8e7eaba37da454cd86f301a6b'
             '4ae388ae1464f11e3aa14770da3fcbe6ab1c6fb4344c164239c0c4b4f3e6b881'
             '37b20d0cbdf198eecc714b8a1a6aedb9041d781fc97a1328b7db854ada5380e5'
             '8ed852453a4b7d3531f157522e85a036c28cf12430dd2a673eaf8d425ca7588a'
-            '4ef1540ac7c6ea1c349538d8667a6d0e913957927859e09e297dd394f89888f3'
             '3b39c498f81b043151bdcbbeed3bee949877d4560e83f3df44e580b595ef6533'
-            '094031b85fee138eb4a38bd2f07a521bea7f69b795393b4d71c7d44b88d38085'
-            '9ffb59a6101e79362e214e55580ad2194002427c4ab6f4d0febabb4b459ef8c4'
+            '8f02e71d538fd9f29dd9c13ee33bb71d08cb5a399a9d1ce00acf7e69fcb33a8c'
             '0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0'
             'c8a365bb3b0f9da0a3269abbe62f924a23628a11409e2b6f8d0aee006f5d7a7a')
 

@@ -1,6 +1,6 @@
 # Experimental patches
 
-Audit date: 2026-12-12. Source baseline: [llama.cpp master at `e3473aa`](https://github.com/ggml-org/llama.cpp/commit/e3473aa5c01f53482aaa1bb5174e26673faf2ccf). Target: Ryzen 9 9950X, RTX 3060 (SM 86, 12 GB), RTX 4080 (SM 89, 16 GB), Arch Linux. The [package build profile](../arch/build-config.sh) also emits SM 120 code. [PKGBUILD](../arch/PKGBUILD) applies FlashAlign followed by the eleven patches in the local correctness trial.
+Audit date: 2026-12-27. Source baseline: [llama.cpp master at `a730967`](https://github.com/ggml-org/llama.cpp/commit/a7309679fed956cbe27856a5e013835b8c658db5). Target: Ryzen 9 9950X, RTX 3060 (SM 86, 12 GB), RTX 4080 (SM 89, 16 GB), Arch Linux. The [package build profile](../arch/build-config.sh) also emits SM 120 code. [PKGBUILD](../arch/PKGBUILD) applies FlashAlign followed by the retained local patches. Two previous patches, `responses-tool-completion.patch` and `shared-draft-buffers.patch`, are now upstream and were retired from the series.
 
 Name local patches after the feature, such as `flashalign.patch`. Record the upstream base, source PR or fork revision, and local verification next to each one. The checks below use each PR's full diff against the same clean upstream tree. **Applies** means a Git apply check passed. All community performance figures below came from the PR or fork authors. See the local trial for workstation build and inference results.
 
@@ -10,7 +10,7 @@ Name local patches after the feature, such as `flashalign.patch`. Record the ups
 
 [flashalign.patch](flashalign.patch) ports [Aevonix's llama.cpp patch at `91ac473`](https://github.com/Aevonix/FlashAlign/tree/91ac473433d51372ccb44b5cbedfba8a5c511487/engines/llamacpp) from its original upstream base `8642541`. The port uses the current upstream prompt scheduler and retains the adapter and scale associated with each cached prefix. Live profile retirement preserves the IDs of adapters still present. The related [upstream control-vector PR #34010](https://github.com/ggml-org/llama.cpp/pull/34010) was closed without merging and uses a different mechanism.
 
-Local CalicoAlign extensions widen the output-projection allow-list beyond upstream's `gemma4`/`qwen35`: dense `llama` and `muse-glimmer` use the standard `attn_output`/`ffn_down` sites, while `qwen35moe` and `qwen4exp` add `token_embd`, `ssm_out` and shared-expert `ffn_down_shexp` sites (plus `ple_value` for `qwen4exp`). Routed 3D expert tensors remain outside the per-site adapter. The local patch was compiled at `e73bdeb` and smoke-tested by loading synthetic adapters against local `llama` (Anubis Mini 8B), `qwen35moe` (Ornith-1.5-35B-A3B) and `qwen4exp` (Qwen4-35B-A3B) models; `/lora-adapters` reported the loaded adapters.
+Local CalicoAlign extensions widen the output-projection allow-list beyond upstream's `gemma4`/`qwen35`: dense `llama` and `muse-glimmer` use the standard `attn_output`/`ffn_down` sites, while `qwen35moe` and `qwen4exp` add `token_embd`, `ssm_out` and shared-expert `ffn_down_shexp` sites (plus `ple_value` for `qwen4exp`). Routed 3D expert tensors remain outside the per-site adapter. The local patch was compiled at `a730967` and smoke-tested by loading synthetic adapters against local `llama` (Anubis Mini 8B), `qwen35moe` (Ornith-1.5-35B-A3B) and `qwen4exp` (Qwen4-35B-A3B) models; `/lora-adapters` reported the loaded adapters.
 
 Verified that the exported diff reproduces the local source tree. CPU verification passed three C++ tests and all 24 Aevonix test cases, including signed requests, live profile replacement, rollback, and cache eviction. CUDA verification used CUDA 13.5, with the RTX 3060 as the sole visible device. The local Gemma 4 E2B HauhauCS Q4_K_P GGUF answered `42` to a simple chat prompt. A temporary synthetic profile on the same model changed token probabilities and correctly isolated the prompt cache at scales 0, 0.5, and 1. The repeated prompts reused 17 tokens at each scale, including when returning to 0. llama.cpp reported all 36 layers offloaded, with Gemma's input-side tensors still using host memory. This verifies the runtime and cache path. Aevonix's published Gemma refusal-reduction profile is for the pinned 26B A4B checkpoint.
 
@@ -24,17 +24,13 @@ git -C /path/to/llama.cpp apply "$repo_root/patch/flashalign.patch"
 
 Use Aevonix's standalone launcher with the locally built binary and GGUF Python module. Its managed installer pins the original engine revision. The FlashAlign additions are AGPL-3.0-only and upstream llama.cpp is MIT. Keep the upstream license and Aevonix's notices with any redistribution. The full licence is at [`../LICENSE-AGPL-3.0`](../LICENSE-AGPL-3.0) and the repository notice map is [`../NOTICE.md`](../NOTICE.md). [Runtime setup and licenses](https://github.com/Aevonix/FlashAlign/tree/91ac473433d51372ccb44b5cbedfba8a5c511487/engines/llamacpp)
 
-### Shared draft compute buffers
+### Retired patches
 
-[shared-draft-buffers.patch](shared-draft-buffers.patch) is the full diff from [PR #34202](https://github.com/ggml-org/llama.cpp/pull/34202) at `c4b0ddd3984a9d6bb1fea69ae8c44f7e9db53225`. It applies cleanly to both upstream `e3473aa` and the FlashAlign tree. The reworked allocator depends on [#34398](https://github.com/ggml-org/llama.cpp/pull/34398), which is already upstream.
-
-This is the first performance patch I'd trial on the 3060. A target model and its speculative draft take turns computing, so they can reuse the same compute buffers when they use the same devices and buffer types and pipeline parallelism is disabled. The author reported 137 MiB saved on DFlash and about 650 MiB on Qwen4 MTP, with matching greedy outputs in those tests. These are compute-buffer savings. The target and draft still allocate their own weights and KV state. An A/B run on the 3060 with `LLAMA_SHARE_COMPUTE_BUFFERS=0` as the control can measure the savings on a matching Gemma MTP pair. An additional profile-eviction test is needed before using the combined build because both patches affect graph lifetime.
-
-Both trees passed the local Git apply check. See the local trial for the combined build.
+The former `shared-draft-buffers.patch` (PR [#34202](https://github.com/ggml-org/llama.cpp/pull/34202)) and `responses-tool-completion.patch` (PR [#31638](https://github.com/ggml-org/llama.cpp/pull/31638)) are merged into current upstream `a730967` and were removed from the series. Keep `upstream` fresh when auditing the remaining local patches.
 
 ## Local correctness trial
 
-The trial starts with upstream `e3473aa` and [flashalign.patch](flashalign.patch), then applies these upstream diffs in the order shown. They were checked sequentially against that tree. All files below are the original PR diffs.
+The trial starts with upstream `a730967` and [flashalign.patch](flashalign.patch), then applies these upstream diffs in the order shown. They were checked sequentially against that tree. All files below are the original PR diffs except where noted.
 
 | Patch | Source and tip | Behavior under test |
 | --- | --- | --- |
@@ -45,10 +41,8 @@ The trial starts with upstream `e3473aa` and [flashalign.patch](flashalign.patch
 | [json-schema-grammar.patch](json-schema-grammar.patch) | [#34123](https://github.com/ggml-org/llama.cpp/pull/34123) · `83cfabe8c950` | Enforce integer bounds and attach regex quantifiers to the correct character. |
 | [swa-cache-rollback.patch](swa-cache-rollback.patch) | [#31483](https://github.com/ggml-org/llama.cpp/pull/31483) · `35e2854b2724` | Reject sliding-window rollback when the required KV cells have already been overwritten. |
 | [swa-slot-restore.patch](swa-slot-restore.patch) | [#34469](https://github.com/ggml-org/llama.cpp/pull/34469) · `345392902fa3` | Save enough cache state with `--swa-full` to reuse a prefix after restoring a slot. |
-| [responses-tool-completion.patch](responses-tool-completion.patch) | [#31638](https://github.com/ggml-org/llama.cpp/pull/31638) · `f04a3fd4b5a7` | Emit the tool argument completion event and report token-limit truncation as incomplete. |
 | [ngram-cache-bounds.patch](ngram-cache-bounds.patch) | [#31161](https://github.com/ggml-org/llama.cpp/pull/31161) · `a3c549b32a55` | Stop looking up draft n-grams longer than the current prompt. |
 | [recurrent-checkpoints.patch](recurrent-checkpoints.patch) | [#25592](https://github.com/ggml-org/llama.cpp/pull/25592) · `54beccde49da` | Restore hybrid/recurrent checkpoints only at the exact position they cover. |
-| [shared-draft-buffers.patch](shared-draft-buffers.patch) | [#34202](https://github.com/ggml-org/llama.cpp/pull/34202) · `c4b0ddd3984a` | Share compute memory between draft and target schedulers on the same devices. |
 
 Deferred [token ID validation #34206](https://github.com/ggml-org/llama.cpp/pull/34206) after a conflict in `server-context.cpp`, and [DFlash reserve sizing #33537](https://github.com/ggml-org/llama.cpp/pull/33537) after a conflict in `llama-model.cpp`. Draft-simple KV reuse [#34270](https://github.com/ggml-org/llama.cpp/pull/34270) passed the apply check and is a separate experiment because the author observed a same-seed sampled output difference.
 

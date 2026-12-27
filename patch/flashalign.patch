@@ -1,4 +1,4 @@
-FlashAlign port to llama.cpp master e3473aa5c01f53482aaa1bb5174e26673faf2ccf
+FlashAlign port to llama.cpp master a7309679fed956cbe27856a5e013835b8c658db5
 
 Source: Aevonix/FlashAlign 91ac473433d51372ccb44b5cbedfba8a5c511487
 https://github.com/Aevonix/FlashAlign/tree/91ac473433d51372ccb44b5cbedfba8a5c511487/engines/llamacpp
@@ -6,6 +6,9 @@ https://github.com/Aevonix/FlashAlign/tree/91ac473433d51372ccb44b5cbedfba8a5c511
 The FlashAlign patch is AGPL-3.0-only, copyright 2026 Aevonix Inc
 and the respective contributors. Upstream llama.cpp context is MIT.
 See the source directory above for LICENSE, LICENSE.llama.cpp and NOTICE.md.
+
+Local CalicoAlign extensions: dense llama/muse-glimmer, MoE qwen35moe/qwen4exp,
+shared-expert ffn_down_shexp and qwen4exp ple_value sites.
 
 diff --git a/common/flashalign-ownership.h b/common/flashalign-ownership.h
 new file mode 100644
@@ -51,18 +54,10 @@ index 0000000000000000000000000000000000000000..dce55fc1b80ec2ea6889e1af38a37380
 +
 +} // namespace flashalign
 diff --git a/common/speculative.cpp b/common/speculative.cpp
-index 93513c95ce63df0b22fb4d3fef31b1ab3041c2d2..b86766631c3a1987cc9c67390187d57b554bdd8d 100644
+index c91ab11c3c7dc404ba8df72b0b8eaff43c856fe6..f7904eae617546d5f58762386d1a9daa40723b9f 100644
 --- a/common/speculative.cpp
 +++ b/common/speculative.cpp
-@@ -4,6 +4,7 @@
- #include "ggml.h"
- #include "ggml-cpp.h"
- #include "llama.h"
-+#include "../src/llama-ext.h"
- #include "log.h"
- #include "ngram-cache.h"
- #include "ngram-map.h"
-@@ -3198,6 +3199,9 @@ common_params common_base_params_to_speculative(const common_params & params) {
+@@ -3234,6 +3234,9 @@ common_params common_base_params_to_speculative(const common_params & params) {
          if (!params_spec.devices.empty()) {
              result.devices           = params_spec.devices;
          }
@@ -73,7 +68,7 @@ index 93513c95ce63df0b22fb4d3fef31b1ab3041c2d2..b86766631c3a1987cc9c67390187d57b
          result.n_gpu_layers          = params_spec.n_gpu_layers;
          result.tensor_buft_overrides = params_spec.tensor_buft_overrides;
 diff --git a/src/llama-adapter.cpp b/src/llama-adapter.cpp
-index 824601ed6f6a0b6f75d7ca429090fd17bc58c65a..d368b623d65a111f1a0fe5abdc6ef5cb1e971a91 100644
+index 34651d62535111a9d76fc815ee5142b46d87e0f1..9a4002061002973c780e9eb2ce048ffaa429bc6e 100644
 --- a/src/llama-adapter.cpp
 +++ b/src/llama-adapter.cpp
 @@ -1,10 +1,12 @@
@@ -250,7 +245,7 @@ index 824601ed6f6a0b6f75d7ca429090fd17bc58c65a..d368b623d65a111f1a0fe5abdc6ef5cb
              // expect B to be non-transposed, A and B are flipped; see llm_build_inp_embd()
              if (model_tensor->ne[0] != w.b->ne[1] || model_tensor->ne[1] != w.a->ne[1]) {
                  throw std::runtime_error("tensor '" + name + "' has incorrect shape (hint: maybe wrong base model?)");
-@@ -381,6 +500,7 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -385,6 +504,7 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
          ggml_set_name(tensor_a, w.a->name);
          ggml_set_name(tensor_b, w.b->name);
          adapter.ab_map[name] = llama_adapter_lora_weight(tensor_a, tensor_b);
@@ -258,7 +253,7 @@ index 824601ed6f6a0b6f75d7ca429090fd17bc58c65a..d368b623d65a111f1a0fe5abdc6ef5cb
      }
 
      // allocate tensors / buffers and zero
-@@ -418,6 +538,28 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -422,6 +542,28 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
              auto dev  = it.second;
              set_tensor(orig.a, dev.a);
              set_tensor(orig.b, dev.b);
@@ -287,7 +282,7 @@ index 824601ed6f6a0b6f75d7ca429090fd17bc58c65a..d368b623d65a111f1a0fe5abdc6ef5cb
          }
      }
 
-@@ -525,3 +667,11 @@ const llama_token * llama_adapter_get_alora_invocation_tokens(const llama_adapte
+@@ -529,3 +671,11 @@ const llama_token * llama_adapter_get_alora_invocation_tokens(const llama_adapte
      GGML_ASSERT(adapter);
      return adapter->alora_invocation_tokens.data();
  }
@@ -357,10 +352,10 @@ index f0b1e50f81695e9b1ef11bbd2db277fc1a921add..cc1292705adc9f51d2191ccf070cb503
      // gguf metadata
      std::unordered_map<std::string, std::string> gguf_kv;
 diff --git a/src/llama-ext.h b/src/llama-ext.h
-index 2dbe9fa2d7a1447e44dbe0e3a373f7d472638e49..e35f1c2e01a07c19209553d4580e95da6d7eeb94 100644
+index 3df9d74119fe7a80116068686f813c13bda26ee4..2d77515e6a906d4b0b35682359ead7ff23a1dd7d 100644
 --- a/src/llama-ext.h
 +++ b/src/llama-ext.h
-@@ -176,3 +176,7 @@ LLAMA_API uint32_t llama_model_n_tokens_delay(const struct llama_model * model);
+@@ -250,3 +250,7 @@ LLAMA_API uint32_t llama_model_n_tokens_delay(const struct llama_model * model);
 
  // each sequence is paired with an unconditional one at n_seq_max / 2 + seq_id, in a unified KV cache
  LLAMA_API bool llama_model_classifier_free_guidance(const struct llama_model * model);
@@ -369,10 +364,10 @@ index 2dbe9fa2d7a1447e44dbe0e3a373f7d472638e49..e35f1c2e01a07c19209553d4580e95da
 +LLAMA_API bool llama_adapter_is_output_projection(const struct llama_adapter_lora * adapter);
 +LLAMA_API uint64_t llama_adapter_cache_generation(const struct llama_adapter_lora * adapter);
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 89b34c2aba4c8bc54be0e23df92d1b22ab2b52d2..52a601b134bb4939bd90cd8c0d9e4e4ecf646a71 100644
+index 89c84075c480524ddbccbfd49028a3feb56fe771..e5765f7b30ba1680677a339f178a818506a77e75 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -1927,6 +1927,13 @@ ggml_tensor * llm_graph_context::build_lora_mm(
+@@ -1938,6 +1938,13 @@ ggml_tensor * llm_graph_context::build_lora_mm(
          const float adapter_scale = lora.second;
          const float scale = lw->get_scale(lora.first->alpha, adapter_scale);
 
@@ -386,7 +381,7 @@ index 89b34c2aba4c8bc54be0e23df92d1b22ab2b52d2..52a601b134bb4939bd90cd8c0d9e4e4e
          ggml_tensor * ab_cur = ggml_mul_mat(
                  ctx0, lw->b,
                  ggml_mul_mat(ctx0, lw->a, cur)
-@@ -2908,6 +2915,11 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
+@@ -2956,6 +2963,11 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
              const float adapter_scale = lora.second;
              const float scale = lw->get_scale(lora.first->alpha, adapter_scale);
 
@@ -399,10 +394,10 @@ index 89b34c2aba4c8bc54be0e23df92d1b22ab2b52d2..52a601b134bb4939bd90cd8c0d9e4e4e
                          ctx0, lw->b, // non-transposed lora_b
                          ggml_get_rows(ctx0, lw->a, ids)
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 034a53b8780411b0e01c228016ef257ea52d9e67..be0170bb7d9b4f60d39623f358010ad9fe2ee9d0 100644
+index 3c61e1c067ae929d6d7f12c7f8c04bddd3276400..5f08907ee05d833e798da916b72c38f727f28233 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -454,3 +454,10 @@ if (TARGET gguf-model-data)
+@@ -466,3 +466,10 @@ if (TARGET gguf-model-data)
      target_link_libraries(test-export-graph-ops PRIVATE gguf-model-data)
      target_compile_definitions(test-export-graph-ops PRIVATE LLAMA_HF_FETCH)
  endif()
@@ -664,10 +659,10 @@ index 0000000000000000000000000000000000000000..b4365aeb8d28a3bab1abc2a64435277e
 +    retirement_failures();
 +}
 diff --git a/tools/server/server-common.cpp b/tools/server/server-common.cpp
-index e828ecdfdec329926bd5a2b589346c3b856b9c1a..e527a92b7344318dc52dd4bf75eed803343ee23b 100644
+index 01819466ca11498c31cb33ccfaba7ff61cd20cef..c5b8299a16e4d27b140f145703e109cf32541942 100644
 --- a/tools/server/server-common.cpp
 +++ b/tools/server/server-common.cpp
-@@ -10,6 +10,8 @@
+@@ -11,6 +11,8 @@
 
  #include "server-common.h"
 
@@ -676,7 +671,7 @@ index e828ecdfdec329926bd5a2b589346c3b856b9c1a..e527a92b7344318dc52dd4bf75eed803
  #include <cpp-httplib/httplib.h>
 
  #include <algorithm>
-@@ -317,6 +319,16 @@ bool lora_should_clear_cache(
+@@ -320,6 +322,16 @@ bool lora_should_clear_cache(
          return false;
      }
 
@@ -694,7 +689,7 @@ index e828ecdfdec329926bd5a2b589346c3b856b9c1a..e527a92b7344318dc52dd4bf75eed803
          !(lora_get_enabled_ids(current).empty() || lora_all_alora(current)) ||
          !lora_all_alora(next));
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e7664bece104 100644
+index 0be126f6c54790ced59d23ecde07b6e21d0e9b81..a826ff34e211e017a9fd2f1544d4715a7a21ebae 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -15,9 +15,11 @@
@@ -758,15 +753,15 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
  static common_speculative_output_limits server_output_limits(const common_params & params) {
      if (!params.mmproj.path.empty()) {
          const auto mcaps = mtmd_get_cap_from_file(params.mmproj.path.c_str());
-@@ -400,6 +437,7 @@ struct server_slot {
+@@ -484,6 +521,7 @@ struct server_slot {
          mem.seq_rm(id, -1, -1);
 
          prompt.clear();
 +        prompt.lora.clear();
-     }
 
-     std::vector<common_adapter_lora_info> lora;
-@@ -1112,6 +1150,122 @@ private:
+         shares_cells = false;
+     }
+@@ -1175,6 +1213,122 @@ private:
 
      common_params params_base;
 
@@ -889,7 +884,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
      // note: keep these alive - they determine the lifetime of the model, context, etc.
      common_init_result_ptr llama_init;
 
-@@ -1179,6 +1333,12 @@ private:
+@@ -1268,6 +1422,12 @@ private:
          ctx_dft   = nullptr;
          model_dft = nullptr;
 
@@ -902,7 +897,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
          llama_init.reset();
 
          ctx_tgt = nullptr;
-@@ -1948,7 +2108,12 @@ private:
+@@ -2200,7 +2360,12 @@ private:
 
      // per-request lora if given, otherwise the global config
      std::vector<common_adapter_lora_info> get_task_lora(const server_task & task) const {
@@ -916,7 +911,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
      }
 
      bool launch_slot_with_task(server_slot & slot, server_task && task) {
-@@ -1964,7 +2129,12 @@ private:
+@@ -2216,7 +2381,12 @@ private:
                  SLT_TRC(slot, "keeping cache for alora. %zu target loras\n", task_loras.size());
              }
          }
@@ -930,7 +925,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
 
          // if using alora, make sure it's only a single one requested and active
          size_t alora_invocation_start = task.tokens.size();
-@@ -3029,6 +3199,10 @@ private:
+@@ -3333,6 +3503,10 @@ private:
              case SERVER_TASK_TYPE_TTS:
              case SERVER_TASK_TYPE_DECISION:
                  {
@@ -941,7 +936,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
                      if (task.need_sampling() && !decision.can_generate()) {
                          send_error(task, "This model is a decision model without text generation, use /v1/systemone", ERROR_TYPE_NOT_SUPPORTED);
                          break;
-@@ -3222,6 +3396,11 @@ private:
+@@ -3545,6 +3719,11 @@ private:
                  } break;
              case SERVER_TASK_TYPE_SLOT_SAVE:
                  {
@@ -953,7 +948,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
                      const int id_slot = task.slot_action.id_slot;
                      server_slot * slot = get_slot_by_id(id_slot);
                      if (slot == nullptr) {
-@@ -3284,6 +3463,11 @@ private:
+@@ -3607,6 +3786,11 @@ private:
                  } break;
              case SERVER_TASK_TYPE_SLOT_RESTORE:
                  {
@@ -965,7 +960,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
                      const int id_slot = task.slot_action.id_slot;
                      server_slot * slot = get_slot_by_id(id_slot);
                      if (slot == nullptr) {
-@@ -3385,6 +3569,7 @@ private:
+@@ -3708,6 +3892,7 @@ private:
                      res->id = task.id;
                      for (size_t i = 0; i < loras.size(); ++i) {
                          auto & lora = loras[i];
@@ -973,7 +968,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
                          std::string alora_invocation_string = "";
                          const uint64_t n_alora_tokens = llama_adapter_get_alora_n_invocation_tokens(lora.ptr);
                          llama_tokens alora_invocation_tokens;
-@@ -3396,6 +3581,7 @@ private:
+@@ -3719,6 +3904,7 @@ private:
                              }
                          }
                          res->loras.push_back(server_task_result_get_lora::lora{
@@ -981,7 +976,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
                              lora,
                              alora_invocation_string,
                              alora_invocation_tokens,
-@@ -3416,6 +3602,17 @@ private:
+@@ -3739,6 +3925,17 @@ private:
                      res->id = task.id;
                      queue_results.send(std::move(res));
                  } break;
@@ -999,7 +994,7 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
          }
 
          return true;
-@@ -6633,6 +6830,50 @@ void server_routes::init_routes() {
+@@ -7108,6 +7305,50 @@ void server_routes::init_routes() {
          return res;
      };
 
@@ -1051,10 +1046,10 @@ index 7f00b9b3e63e011f9fd9469b500518ba0ac956fe..05d8cca548db1941866fc91f4215e766
          auto res = create_response();
 
 diff --git a/tools/server/server-context.h b/tools/server/server-context.h
-index 25b8e23df3502a915808b69c1c38ffdb2d16b998..499d33eedd9fc129a2e6a19c8ec4b184edfbfdf5 100644
+index 4bd8cf30a8472799777e5d3ad7200f40b77e59ac..1ae4ef24821feb4c247758706e0cc7aac5d6b769 100644
 --- a/tools/server/server-context.h
 +++ b/tools/server/server-context.h
-@@ -143,6 +143,7 @@ struct server_routes {
+@@ -144,6 +144,7 @@ struct server_routes {
      server_http_context::handler_t post_systemone;
      server_http_context::handler_t get_lora_adapters;
      server_http_context::handler_t post_lora_adapters;
@@ -1063,10 +1058,10 @@ index 25b8e23df3502a915808b69c1c38ffdb2d16b998..499d33eedd9fc129a2e6a19c8ec4b184
      // to be used in router mode
      json get_model_info() const;
 diff --git a/tools/server/server-task.cpp b/tools/server/server-task.cpp
-index 9ba5faba47b7c5bcbb402af57eb7a5bb3c3e83a7..de6fc0974c487630d8131c069ee8df899d88d421 100644
+index eb668d84f01af6cd3d9991d713335e441dcbd09d..504b48a27b663cea388a680c4357e1612edb44d9 100644
 --- a/tools/server/server-task.cpp
 +++ b/tools/server/server-task.cpp
-@@ -1731,10 +1731,9 @@ json server_task_result_slot_erase::to_json() {
+@@ -1860,10 +1860,9 @@ json server_task_result_slot_erase::to_json() {
 
  json server_task_result_get_lora::to_json() {
      json result = json::array();
@@ -1080,7 +1075,7 @@ index 9ba5faba47b7c5bcbb402af57eb7a5bb3c3e83a7..de6fc0974c487630d8131c069ee8df89
              {"scale",         lora.info.scale},
              {"task_name",     lora.info.task_name},
 diff --git a/tools/server/server-task.h b/tools/server/server-task.h
-index aa190ebaec2dff567a7ddc091cfbb410b4533652..92e1a2c61d78c16fed4dcb0933527e9c9d48b37a 100644
+index e32d2a8774c94b61dc61d01e00767c4ea3b10455..b8d4f667b641ae24cab6fad7c5433a3edbd7a52c 100644
 --- a/tools/server/server-task.h
 +++ b/tools/server/server-task.h
 @@ -31,6 +31,7 @@ enum server_task_type {
@@ -1091,7 +1086,7 @@ index aa190ebaec2dff567a7ddc091cfbb410b4533652..92e1a2c61d78c16fed4dcb0933527e9c
      SERVER_TASK_TYPE_TTS,
  };
 
-@@ -249,6 +250,7 @@ struct server_task {
+@@ -259,6 +260,7 @@ struct server_task {
 
      // used by SERVER_TASK_TYPE_SET_LORA
      std::map<int, float> set_lora; // mapping adapter ID -> scale
@@ -1099,7 +1094,7 @@ index aa190ebaec2dff567a7ddc091cfbb410b4533652..92e1a2c61d78c16fed4dcb0933527e9c
 
      // used by SERVER_TASK_TYPE_TTS
      mtmd_helper::gen_audio::inp tts_inp;
-@@ -680,6 +682,7 @@ struct server_task_result_control : server_task_result {
+@@ -693,6 +695,7 @@ struct server_task_result_control : server_task_result {
 
  struct server_task_result_get_lora : server_task_result {
      struct lora {
@@ -1108,10 +1103,10 @@ index aa190ebaec2dff567a7ddc091cfbb410b4533652..92e1a2c61d78c16fed4dcb0933527e9c
          std::string  alora_invocation_string;
          llama_tokens alora_invocation_tokens;
 diff --git a/tools/server/server.cpp b/tools/server/server.cpp
-index 7f6954445a70e7c780f64ae86a8f2c32b380ec04..ad378942ade806b5238d7352188e8a32f4be4d74 100644
+index 0a0c5ce4abf098cc27647095deec60f59e0b7d5c..2b91170ecf3c9dd4dcdac7ae08faed7fceaba7a5 100644
 --- a/tools/server/server.cpp
 +++ b/tools/server/server.cpp
-@@ -238,6 +238,7 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
+@@ -241,6 +241,7 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
      // LoRA adapters hotswap
      ctx_http.get ("/lora-adapters",            ex_wrapper(routes.get_lora_adapters));
      ctx_http.post("/lora-adapters",            ex_wrapper(routes.post_lora_adapters));
