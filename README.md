@@ -177,16 +177,19 @@ This removes the build tree, staging, and finished archives. The upstream Git mi
 
 ## Package patch series
 
-The [patch directory](patch/README.md) contains the local patches, their upstream revisions, and test results. `prepare()` in `arch/PKGBUILD` applies the `_patches` array in order and stops the build if a patch fails. The patch entries in `arch/` link to the files in `patch/` so makepkg can validate and include them as local sources. When updating the series, run `updpkgsums` from `arch/`, then `just srcinfo` from the repository root.
+The [patch notes](arch/patches/README.md) list the local patches, their upstream revisions, and test results. `prepare()` in `arch/PKGBUILD` verifies `_patch_sums` and applies `_patches` in order from `arch/patches/` (no symlinks; `makepkg` only allows flat local filenames in `source=()`), stopping the build if a checksum or patch fails. When updating the series, update `_patches` and `_patch_sums` in `arch/PKGBUILD`, then run `just srcinfo` from the repository root.
 
 ## Licensing
 
-The build recipe and non-FlashAlign patches are MIT; see `LICENSE`. The
+The build recipe and non-FlashAlign/non-Qwen4-loop patches are MIT; see `LICENSE`. The
 FlashAlign patch is AGPL-3.0-only, copyright Aevonix Inc and contributors; see
-`LICENSE-AGPL-3.0`. Upstream llama.cpp remains MIT. `llama.cpp-git` declares
-both licences and installs the upstream and Aevonix notices under
+`LICENSE-AGPL-3.0`. The Qwen4 Open-Channel Loop patch (`arch/patches/feat-qwen4-loop-mtp.patch`)
+carries Apache-2.0 terms for its ported loop additions (upstream `champ_llama_cpp.patch`
+from `TheBi11iona1re/Qwen4-35B-A3B-OBLITERATED-Looped-Q4_K_M-GGUF`). Upstream llama.cpp
+remains MIT. `llama.cpp-git` declares `MIT`, `AGPL-3.0-only`, and `Apache-2.0` on
+`llama.cpp-git`, and installs the upstream and Aevonix notices under
 `/usr/share/licenses/llama.cpp-git/`.
 
 See [NOTICE.md](NOTICE.md) for the per-file licence map and redistribution
-notes. The root `LICENSE` does not relicense `patch/flashalign.patch`.
+notes. The root `LICENSE` does not relicense `arch/patches/feat-flashalign-91ac473.patch`.
 

@@ -1,0 +1,860 @@
+diff --git a/conversion/__init__.py b/conversion/__init__.py
+index 7654c80..ef70ca4 100644
+--- a/conversion/__init__.py
++++ b/conversion/__init__.py
+@@ -18,6 +18,9 @@ __all__ = [
+ 
+ TEXT_MODEL_MAP: dict[str, str] = {
+     "NEOChatModel": "sensenova_u1",
++    "SenseNovaLoopForConditionalGeneration": "sensenova_loop",
++    "SenseNovaLoopModel": "sensenova_loop",
++    "Qwen3_5LoopForConditionalGeneration": "sensenova_loop",
+     "AfmoeForCausalLM": "afmoe",
+     "AionInstructForCausalLM": "aion",
+     "LagunaForCausalLM": "laguna",
+@@ -466,6 +469,9 @@ MMPROJ_MODEL_MAP: dict[str, str] = {
+     "PaddleOCRVisionModel": "ernie",
+     "Phi4ForCausalLMV": "phi",
+     "NEOVisionModel": "sensenova_u1",
++    "SenseNovaLoopForConditionalGeneration": "sensenova_loop",
++    "SenseNovaLoopModel": "sensenova_loop",
++    "Qwen3_5LoopForConditionalGeneration": "sensenova_loop",
+     "Qwen2AudioForConditionalGeneration": "ultravox",
+     "Qwen2VLForConditionalGeneration": "qwenvl",
+     "Qwen2VLModel": "qwenvl",
+diff --git a/conversion/sensenova_loop.py b/conversion/sensenova_loop.py
+new file mode 100644
+index 0000000..3987250
+--- /dev/null
++++ b/conversion/sensenova_loop.py
+@@ -0,0 +1,109 @@
++from __future__ import annotations
++
++import math
++import re
++from typing import TYPE_CHECKING, Iterable
++
++from .base import ModelBase, gguf
++from .qwen import Qwen3_5TextModel
++from .qwen3vl import Qwen3VLVisionModel
++
++if TYPE_CHECKING:
++    from torch import Tensor
++
++
++@ModelBase.register("SenseNovaLoopForConditionalGeneration", "SenseNovaLoopModel", "Qwen3_5LoopForConditionalGeneration")
++@ModelBase.example("sensenova/SenseNova-Loop-9B-Preview")
++class SenseNovaLoopModel(Qwen3_5TextModel):
++    model_arch = gguf.MODEL_ARCH.SENSENOVA_LOOP
++    supports_mtp_export = True
++
++    def __init__(self, dir_model, *args, **kwargs):
++        hparams = kwargs.pop("hparams", None)
++        if hparams is None:
++            hparams = ModelBase.load_hparams(dir_model, self.is_mistral_format)
++        text_config = hparams.get("text_config", hparams)
++        for key in ("loop_settings", "mhc", "layer_types"):
++            if key not in hparams and key not in text_config:
++                raise ValueError(f"SenseNova Loop checkpoint config is missing {key!r}")
++        n_mtp = text_config.get("mtp_num_hidden_layers", 0)
++        if type(n_mtp) is not int or not 0 <= n_mtp <= 1:
++            raise ValueError("SenseNova Loop supports at most one MTP layer")
++        if n_mtp == 0:
++            if self.mtp_only:
++                raise ValueError("SenseNova Loop checkpoint has no MTP layer")
++            self.no_mtp = True
++        super().__init__(dir_model, *args, hparams=hparams, **kwargs)
++        hp = self.hparams
++        self.loop = hp["loop_settings"]
++        self.mhc = hp["mhc"]
++        if self.loop.get("use_gate", False):
++            raise ValueError("SenseNova Loop gate is not supported")
++        start, end, count = (self.loop[k] for k in ("start", "end", "eval_count"))
++        n_layer = hp["num_hidden_layers"]
++        if any(type(v) is not int for v in (start, end, count, n_layer)) or not (0 <= start < end <= n_layer and count >= 1):
++            raise ValueError("Invalid SenseNova Loop execution plan")
++        if self.loop["counts"] != [count]:
++            raise ValueError("SenseNova Loop requires a fixed loop count")
++        n_mtp = self.block_count - n_layer
++        if n_layer + (end - start) * (count - 1) + n_mtp > 512:
++            raise ValueError("SenseNova Loop exceeds the maximum of 512 execution slots")
++        layer_types = hp["layer_types"]
++        if len(layer_types) != n_layer:
++            raise ValueError("SenseNova Loop layer_types must describe every physical layer")
++        self.plan = list(range(start)) + list(range(start, end)) * count + list(range(end, n_layer))
++        self.first_visit = {p: self.plan.index(p) for p in range(n_layer)}
++        self.block_count = len(self.plan) + n_mtp
++        self.tensor_map = gguf.get_tensor_name_map(self.model_arch, self.block_count)
++        self.hparams = {**hp, "num_hidden_layers": len(self.plan), "layer_types": [layer_types[p] for p in self.plan]}
++
++    def set_gguf_parameters(self):
++        super().set_gguf_parameters()
++
++        self.gguf_writer.add_loop_start(self.loop["start"])
++        self.gguf_writer.add_loop_end(self.loop["end"])
++        self.gguf_writer.add_loop_count(self.loop["eval_count"])
++        self.gguf_writer.add_hyper_connection_start(self.mhc["start"])
++        self.gguf_writer.add_hyper_connection_end(self.mhc["end"])
++        self.gguf_writer.add_hyper_connection_count(self.mhc["streams"])
++        self.gguf_writer.add_hyper_connection_sinkhorn_iterations(self.mhc["iterations"])
++        self.gguf_writer.add_hyper_connection_fixed_identity(self.mhc["fixed_identity"])
++        scale = self.mhc.get("pre_scale", 1.0)
++        if not math.isfinite(scale) or scale <= 0:
++            raise ValueError("Invalid SenseNova mHC pre_scale")
++        self.gguf_writer.add_hyper_connection_pre_scale(scale)
++
++    def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
++        if not name.startswith(("model.", "lm_head.")):
++            name = "model." + name
++        if name == "model.loop_gate.logits":
++            return
++        match = re.match(r"model\.layers\.(\d+)\.(.+)", name)
++        if match:
++            physical = int(match[1])
++            if physical < len(self.first_visit):
++                bid = self.first_visit[physical]
++            elif self.no_mtp:
++                return
++            else:
++                bid = len(self.plan) + physical - len(self.first_visit)
++            name = f"model.layers.{bid}.{match[2]}"
++        yield from super().modify_tensors(data_torch, name, bid)
++
++    def _tensor_requires_f32(self, new_name: str, bid: int | None, n_dims: int) -> bool:
++        match = re.match(r"blk\.(\d+)\.", new_name)
++        return super()._tensor_requires_f32(new_name, int(match[1]) if match else bid, n_dims)
++
++    def tensor_force_quant(self, name, new_name, bid, n_dims):
++        if ".mhc_" in name:
++            return gguf.GGMLQuantizationType.F32
++        return super().tensor_force_quant(name, new_name, bid, n_dims)
++
++
++@ModelBase.register("SenseNovaLoopForConditionalGeneration", "SenseNovaLoopModel", "Qwen3_5LoopForConditionalGeneration")
++class SenseNovaLoopVisionModel(Qwen3VLVisionModel):
++    def set_gguf_parameters(self):
++        super().set_gguf_parameters()
++        size = self.preprocessor_config["size"]
++        self.gguf_writer.add_vision_min_pixels(int(size["shortest_edge"]))
++        self.gguf_writer.add_vision_max_pixels(int(size["longest_edge"]))
+diff --git a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
+index 2d232d6..a68a308 100644
+--- a/gguf-py/gguf/constants.py
++++ b/gguf-py/gguf/constants.py
+@@ -272,6 +272,10 @@ class Keys:
+             CANDIDATE_BLOCK_SIZE   = "{arch}.attention.indexer.candidate_block_size"
+ 
+     class HyperConnection:
++        START                = "{arch}.hyper_connection.start"
++        END                  = "{arch}.hyper_connection.end"
++        PRE_SCALE            = "{arch}.hyper_connection.pre_scale"
++        FIXED_IDENTITY       = "{arch}.hyper_connection.fixed_identity"
+         COUNT                = "{arch}.hyper_connection.count"
+         SINKHORN_ITERATIONS  = "{arch}.hyper_connection.sinkhorn_iterations"
+         EPSILON              = "{arch}.hyper_connection.epsilon"
+@@ -659,6 +663,7 @@ class MODEL_ARCH(IntEnum):
+     QWEN2MOE         = auto()
+     QWEN2VL          = auto()
+     SENSENOVA_U1     = auto()
++    SENSENOVA_LOOP   = auto()
+     QWEN3            = auto()
+     AION             = auto()
+     QWEN3MOE         = auto()
+@@ -1731,6 +1736,7 @@ MODEL_ARCH_NAMES: dict[MODEL_ARCH, str] = {
+     MODEL_ARCH.QWEN2MOE:         "qwen2moe",
+     MODEL_ARCH.QWEN2VL:          "qwen2vl",
+     MODEL_ARCH.SENSENOVA_U1:     "sensenova_u1",
++    MODEL_ARCH.SENSENOVA_LOOP:   "sensenova_loop",
+     MODEL_ARCH.QWEN3:            "qwen3",
+     MODEL_ARCH.AION:             "aion",
+     MODEL_ARCH.FLINT:            "flint",
+@@ -3898,6 +3904,42 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
+         MODEL_TENSOR.NEXTN_SHARED_HEAD_HEAD,
+         MODEL_TENSOR.NEXTN_SHARED_HEAD_NORM,
+     ],
++    MODEL_ARCH.SENSENOVA_LOOP: [
++        MODEL_TENSOR.TOKEN_EMBD,
++        MODEL_TENSOR.OUTPUT_NORM,
++        MODEL_TENSOR.OUTPUT,
++        MODEL_TENSOR.CLS_OUT,
++        MODEL_TENSOR.ATTN_NORM,
++        MODEL_TENSOR.ATTN_Q,
++        MODEL_TENSOR.ATTN_Q_NORM,
++        MODEL_TENSOR.ATTN_K,
++        MODEL_TENSOR.ATTN_K_NORM,
++        MODEL_TENSOR.ATTN_V,
++        MODEL_TENSOR.ATTN_OUT,
++        MODEL_TENSOR.ATTN_POST_NORM,
++        MODEL_TENSOR.ATTN_GATE,
++        MODEL_TENSOR.ATTN_QKV,
++        MODEL_TENSOR.ATTN_QKV_GATE,
++        MODEL_TENSOR.FFN_GATE,
++        MODEL_TENSOR.FFN_DOWN,
++        MODEL_TENSOR.FFN_UP,
++        MODEL_TENSOR.SSM_A,
++        MODEL_TENSOR.SSM_CONV1D,
++        MODEL_TENSOR.SSM_DT,
++        MODEL_TENSOR.SSM_NORM,
++        MODEL_TENSOR.SSM_BETA,
++        MODEL_TENSOR.SSM_ALPHA,
++        MODEL_TENSOR.SSM_BETA_ALPHA_CAT,
++        MODEL_TENSOR.SSM_OUT,
++        MODEL_TENSOR.HC_ATTN_FN,
++        MODEL_TENSOR.HC_FFN_FN,
++        MODEL_TENSOR.NEXTN_EH_PROJ,
++        MODEL_TENSOR.NEXTN_EMBED_TOKENS,
++        MODEL_TENSOR.NEXTN_ENORM,
++        MODEL_TENSOR.NEXTN_HNORM,
++        MODEL_TENSOR.NEXTN_SHARED_HEAD_HEAD,
++        MODEL_TENSOR.NEXTN_SHARED_HEAD_NORM,
++    ],
+     MODEL_ARCH.CLEF: [
+         MODEL_TENSOR.TOKEN_EMBD,
+         MODEL_TENSOR.OUTPUT_NORM,
+diff --git a/gguf-py/gguf/gguf_writer.py b/gguf-py/gguf/gguf_writer.py
+index 240d033..2e32c91 100644
+--- a/gguf-py/gguf/gguf_writer.py
++++ b/gguf-py/gguf/gguf_writer.py
+@@ -1209,6 +1209,18 @@ class GGUFWriter:
+     def add_engram_token_map(self, values: Sequence[int]) -> None:
+         self.add_key_value(Keys.Engram.TOKEN_MAP.format(arch=self.arch), list(values), GGUFValueType.ARRAY, GGUFValueType.INT32)
+ 
++    def add_hyper_connection_start(self, value: int) -> None:
++        self.add_uint32(Keys.HyperConnection.START.format(arch=self.arch), value)
++
++    def add_hyper_connection_end(self, value: int) -> None:
++        self.add_uint32(Keys.HyperConnection.END.format(arch=self.arch), value)
++
++    def add_hyper_connection_pre_scale(self, value: float) -> None:
++        self.add_float32(Keys.HyperConnection.PRE_SCALE.format(arch=self.arch), value)
++
++    def add_hyper_connection_fixed_identity(self, value: bool) -> None:
++        self.add_bool(Keys.HyperConnection.FIXED_IDENTITY.format(arch=self.arch), value)
++
+     def add_hyper_connection_count(self, count: int) -> None:
+         self.add_uint32(Keys.HyperConnection.COUNT.format(arch=self.arch), count)
+ 
+diff --git a/gguf-py/gguf/tensor_mapping.py b/gguf-py/gguf/tensor_mapping.py
+index c82dcfc..35ea211 100644
+--- a/gguf-py/gguf/tensor_mapping.py
++++ b/gguf-py/gguf/tensor_mapping.py
+@@ -1890,6 +1890,7 @@ class TensorNameMap:
+         ),
+ 
+         MODEL_TENSOR.HC_ATTN_FN: (
++            "model.layers.{bid}.mhc_attn", # sensenova-loop
+             "model.layers.{bid}.hc_attn_layer.hc_pre.hc_fn", # hy-v4
+             "model.layers.{bid}.hc_attn_fn",                 # glm5-next
+         ),
+@@ -1905,6 +1906,7 @@ class TensorNameMap:
+         ),
+ 
+         MODEL_TENSOR.HC_FFN_FN: (
++            "model.layers.{bid}.mhc_ffn", # sensenova-loop
+             "model.layers.{bid}.hc_mlp_layer.hc_pre.hc_fn", # hy-v4
+             "model.layers.{bid}.hc_ffn_fn",                 # glm5-next
+         ),
+diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
+index 01bcd7a..5c82077 100644
+--- a/src/llama-arch.cpp
++++ b/src/llama-arch.cpp
+@@ -35,6 +35,7 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
+     { LLM_ARCH_QWEN2MOE,         "qwen2moe"         },
+     { LLM_ARCH_QWEN2VL,          "qwen2vl"          },
+     { LLM_ARCH_SENSENOVA_U1,     "sensenova_u1"     },
++    { LLM_ARCH_SENSENOVA_LOOP,   "sensenova_loop"   },
+     { LLM_ARCH_QWEN3,            "qwen3"            },
+     { LLM_ARCH_AION,             "aion"             },
+     { LLM_ARCH_FLINT,            "flint"            },
+@@ -396,6 +397,10 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
+     { LLM_KV_ATTENTION_LOG_SCALE_FLOOR,              "%s.attention.log_scale_floor"              },
+     { LLM_KV_ATTENTION_LOG_SCALE_ALPHA,              "%s.attention.log_scale_alpha"              },
+ 
++    { LLM_KV_HYPER_CONNECTION_START,                 "%s.hyper_connection.start"                 },
++    { LLM_KV_HYPER_CONNECTION_END,                   "%s.hyper_connection.end"                   },
++    { LLM_KV_HYPER_CONNECTION_PRE_SCALE,             "%s.hyper_connection.pre_scale"             },
++    { LLM_KV_HYPER_CONNECTION_FIXED_IDENTITY,        "%s.hyper_connection.fixed_identity"        },
+     { LLM_KV_HYPER_CONNECTION_COUNT,                 "%s.hyper_connection.count"                 },
+     { LLM_KV_HYPER_CONNECTION_SINKHORN_ITERATIONS,   "%s.hyper_connection.sinkhorn_iterations"   },
+     { LLM_KV_HYPER_CONNECTION_EPSILON,               "%s.hyper_connection.epsilon"               },
+@@ -1595,6 +1600,7 @@ bool llm_arch_is_hybrid(const llm_arch & arch) {
+         case LLM_ARCH_RAON1_NANO:
+         case LLM_ARCH_GLM5_NEXT:
+         case LLM_ARCH_QWEN35:
++        case LLM_ARCH_SENSENOVA_LOOP:
+         case LLM_ARCH_QWEN35MOE:
+         case LLM_ARCH_CLOVER_MOE:
+         case LLM_ARCH_QWEN4EXP:
+@@ -1675,6 +1681,7 @@ bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
+         case LLM_ARCH_QUARK:  // the value residual mixes all KV heads of layer 0 into the values of every layer
+         case LLM_ARCH_OLMICRO: // the split value heads are ordered [part][head] across all heads
+         case LLM_ARCH_APERTUS:
++        case LLM_ARCH_SENSENOVA_LOOP:
+         case LLM_ARCH_CLOVER_MOE:
+         case LLM_ARCH_ZAYA1:
+         case LLM_ARCH_GROK:
+@@ -1760,6 +1767,7 @@ bool llama_arch_supports_save(llm_arch arch) {
+     switch (arch) {
+         case LLM_ARCH_DORY2:
+         case LLM_ARCH_SENSENOVA_U1:
++        case LLM_ARCH_SENSENOVA_LOOP:
+         case LLM_ARCH_GEMMA3N:
+         case LLM_ARCH_BITNET:
+         case LLM_ARCH_T5:
+diff --git a/src/llama-arch.h b/src/llama-arch.h
+index 72cd707..dcf8fe9 100644
+--- a/src/llama-arch.h
++++ b/src/llama-arch.h
+@@ -39,6 +39,7 @@ enum llm_arch {
+     LLM_ARCH_QWEN2MOE,
+     LLM_ARCH_QWEN2VL,
+     LLM_ARCH_SENSENOVA_U1,
++    LLM_ARCH_SENSENOVA_LOOP,
+     LLM_ARCH_QWEN3,
+     LLM_ARCH_AION,
+     LLM_ARCH_QWEN3MOE,
+@@ -400,6 +401,10 @@ enum llm_kv {
+     LLM_KV_ATTENTION_LOG_SCALE_FLOOR,
+     LLM_KV_ATTENTION_LOG_SCALE_ALPHA,
+ 
++    LLM_KV_HYPER_CONNECTION_START,
++    LLM_KV_HYPER_CONNECTION_END,
++    LLM_KV_HYPER_CONNECTION_PRE_SCALE,
++    LLM_KV_HYPER_CONNECTION_FIXED_IDENTITY,
+     LLM_KV_HYPER_CONNECTION_COUNT,
+     LLM_KV_HYPER_CONNECTION_SINKHORN_ITERATIONS,
+     LLM_KV_HYPER_CONNECTION_EPSILON,
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index f4f1aa5..a63bd64 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -113,6 +113,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
+             return new llama_model_qwen2moe(params);
+         case LLM_ARCH_SENSENOVA_U1:
+             return new llama_model_sensenova_u1(params);
++        case LLM_ARCH_SENSENOVA_LOOP:
++            return new llama_model_sensenova_loop(params);
+         case LLM_ARCH_QWEN3:
+             return new llama_model_qwen3(params);
+         case LLM_ARCH_AION:
+@@ -2857,6 +2859,7 @@ void llama_model::print_info() const {
+                 arch == LLM_ARCH_GRANITE_HYBRID ||
+                 arch == LLM_ARCH_QWEN3NEXT ||
+                 arch == LLM_ARCH_QWEN35 ||
++                arch == LLM_ARCH_SENSENOVA_LOOP ||
+                 arch == LLM_ARCH_QWEN35MOE ||
+                 arch == LLM_ARCH_CLOVER_MOE ||
+                 arch == LLM_ARCH_ZONOS3 ||
+@@ -3671,6 +3674,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
+         case LLM_ARCH_QWEN3VL:
+         case LLM_ARCH_QWEN3VLMOE:
+         case LLM_ARCH_QWEN35:
++        case LLM_ARCH_SENSENOVA_LOOP:
+         case LLM_ARCH_QWEN35MOE:
+         case LLM_ARCH_CLEF:
+         case LLM_ARCH_CLEF_OMNI:
+diff --git a/src/llama-quant.cpp b/src/llama-quant.cpp
+index a45b6e3..3b31d0b 100644
+--- a/src/llama-quant.cpp
++++ b/src/llama-quant.cpp
+@@ -410,9 +410,8 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
+         quantize &= name.find("attn_v_b.weight")         == std::string::npos;
+     }
+ 
+-    // xing4_0: do not quantize the MHC hyper-connection gate matrices
+-    // (the 1D hc_*_base / hc_*_scale tensors are already excluded by the n_dims < 2 rule)
+-    if (arch == LLM_ARCH_XING4_0) {
++    // mHC routing is sensitive to weight quantization.
++    if (arch == LLM_ARCH_XING4_0 || arch == LLM_ARCH_SENSENOVA_LOOP) {
+         quantize &= name.find("hc_") == std::string::npos;
+     }
+ 
+diff --git a/src/models/models.h b/src/models/models.h
+index 1dcf032..2284847 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -3164,9 +3164,12 @@ struct llama_model_qwen35 : public llama_model_base {
+     llama_memory_i * create_memory(const llama_memory_params & params, const llama_cparams & cparams) const override;
+     memory_layers get_memory_layers(const llama_memory_params &, const llama_cparams &) const override { return get_memory_layers_trunk(); }
+ 
+-    struct graph : public llm_build_delta_net_base {
+-        graph(const llm_graph_params & params);
+-    private:
++    std::vector<uint32_t> layer_tensor_sources;
++
++    struct graph_base : public llm_build_delta_net_base {
++        graph_base(const llm_graph_params & params) : llm_build_delta_net_base(params) {}
++    protected:
++        void build_output(ggml_tensor * cur, ggml_tensor * inp_out_ids);
+         ggml_tensor * build_layer_attn(
+         llm_graph_input_attn_kv * inp_attn,
+                     ggml_tensor * cur,
+@@ -3195,6 +3198,10 @@ struct llama_model_qwen35 : public llama_model_base {
+                             int   il);
+     };
+ 
++    struct graph : public graph_base {
++        graph(const llm_graph_params & params);
++    };
++
+     struct graph_mtp : public llm_graph_context {
+         graph_mtp(const llm_graph_params & params);
+     };
+@@ -3204,6 +3211,38 @@ struct llama_model_qwen35 : public llama_model_base {
+     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
+ };
+ 
++struct llama_model_sensenova_loop : public llama_model_qwen35 {
++    llama_model_sensenova_loop(const llama_model_params & params) : llama_model_qwen35(params) {}
++    void load_arch_hparams(llama_model_loader & ml) override;
++    void load_arch_tensors(llama_model_loader & ml) override;
++    void post_arch_tensors(llama_model_loader & ml) override;
++    uint32_t graph_nodes_per_tensor() const override;
++    uint32_t physical_layer(uint32_t il) const;
++
++    uint32_t loop_start         = 0;
++    uint32_t loop_end           = 0;
++    uint32_t loop_count         = 0;
++    uint32_t mhc_start          = 0;
++    uint32_t mhc_end            = 0;
++    float    mhc_pre_scale      = 1.0f;
++    bool     mhc_fixed_identity = false;
++
++    struct graph : public llama_model_qwen35::graph_base {
++        graph(const llm_graph_params & params);
++
++        struct routing {
++            ggml_tensor * input;
++            ggml_tensor * post;
++            ggml_tensor * mix;
++        };
++
++        routing build_route(ggml_tensor * residual, ggml_tensor * weight, ggml_tensor * bias, int il);
++        ggml_tensor * build_merge(ggml_tensor * residual, ggml_tensor * branch, const routing & route);
++    };
++
++    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
++};
++
+ // joint decision head of clef, on top of the final hidden states of a backbone evaluated without memory
+ struct llama_clef_head {
+     struct attn {
+diff --git a/src/models/qwen35.cpp b/src/models/qwen35.cpp
+index 6bc1069..1305d7e 100644
+--- a/src/models/qwen35.cpp
++++ b/src/models/qwen35.cpp
+@@ -138,7 +138,9 @@ void llama_model_qwen35::load_arch_tensors(llama_model_loader & ml) {
+     };
+ 
+     for (int i = 0; i < n_layer; ++i) {
+-        load_block_trunk(i, trunk_flags);
++        if (layer_tensor_sources.empty() || layer_tensor_sources[i] == (uint32_t) i) {
++            load_block_trunk(i, trunk_flags);
++        }
+     }
+     for (int i = n_layer; i < n_layer_all; ++i) {
+         load_block_mtp(i);
+@@ -165,7 +167,7 @@ std::unique_ptr<llm_graph_context> llama_model_qwen35::build_arch_graph(const ll
+ }
+ 
+ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
+-    llm_build_delta_net_base(params) {
++    graph_base(params) {
+     const int64_t n_embd_head = hparams.n_embd_head_v();
+ 
+     GGML_ASSERT(n_embd_head == hparams.n_embd_head_k());
+@@ -236,8 +238,10 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
+         // Input for next layer
+         inpL = cur;
+     }
+-    cur = inpL;
++    build_output(inpL, inp_out_ids);
++}
+ 
++void llama_model_qwen35::graph_base::build_output(ggml_tensor * cur, ggml_tensor * inp_out_ids) {
+     cur = build_norm(cur, model.output_norm, nullptr, LLM_NORM_RMS, -1);
+ 
+     cb(cur, "h_nextn", -1);
+@@ -267,7 +271,7 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
+     res->t_logits = cur;
+ }
+ 
+-std::pair<ggml_tensor *, ggml_tensor *> llama_model_qwen35::graph::build_qkvz(
++std::pair<ggml_tensor *, ggml_tensor *> llama_model_qwen35::graph_base::build_qkvz(
+                 ggml_tensor * input,
+                         int   il) {
+     const int64_t n_seqs       = ubatch.n_seqs;
+@@ -299,7 +303,7 @@ std::pair<ggml_tensor *, ggml_tensor *> llama_model_qwen35::graph::build_qkvz(
+     return { qkv_mixed, z };
+ }
+ 
+-ggml_tensor * llama_model_qwen35::graph::build_norm_gated(
++ggml_tensor * llama_model_qwen35::graph_base::build_norm_gated(
+         ggml_tensor * input,
+         ggml_tensor * weights,
+         ggml_tensor * gate,
+@@ -310,7 +314,7 @@ ggml_tensor * llama_model_qwen35::graph::build_norm_gated(
+     return build_mul_act(normalized, gated_silu);
+ }
+ 
+-ggml_tensor * llama_model_qwen35::graph::build_layer_attn(
++ggml_tensor * llama_model_qwen35::graph_base::build_layer_attn(
+         llm_graph_input_attn_kv * inp,
+         ggml_tensor *             cur,
+         ggml_tensor *             inp_pos,
+@@ -389,7 +393,7 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn(
+     return cur;
+ }
+ 
+-ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
++ggml_tensor * llama_model_qwen35::graph_base::build_layer_attn_linear(
+         llm_graph_input_rs * inp,
+         ggml_tensor *        cur,
+         int                  il) {
+@@ -532,7 +536,7 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
+     return cur;
+ }
+ 
+-ggml_tensor * llama_model_qwen35::graph::build_layer_ffn(ggml_tensor * cur, const int il) {
++ggml_tensor * llama_model_qwen35::graph_base::build_layer_ffn(ggml_tensor * cur, const int il) {
+     // Qwen3.5 does not use MoE FFN
+     GGML_ASSERT(model.layers[il].ffn_gate_inp == nullptr);
+ 
+diff --git a/src/models/sensenova-loop.cpp b/src/models/sensenova-loop.cpp
+new file mode 100644
+index 0000000..1d4c706
+--- /dev/null
++++ b/src/models/sensenova-loop.cpp
+@@ -0,0 +1,286 @@
++#include "models.h"
++
++#include <algorithm>
++#include <cmath>
++#include <stdexcept>
++
++static constexpr uint32_t max_sinkhorn_iterations = 20;
++
++void llama_model_sensenova_loop::load_arch_hparams(llama_model_loader & ml) {
++    ml.get_key_or_arr(LLM_KV_ATTENTION_RECURRENT_LAYERS, hparams.is_recr_impl, hparams.n_layer_all, true);
++    llama_model_qwen35::load_arch_hparams(ml);
++    ml.get_key(LLM_KV_LOOP_START, loop_start);
++    ml.get_key(LLM_KV_LOOP_END,   loop_end);
++    ml.get_key(LLM_KV_LOOP_COUNT, loop_count);
++    ml.get_key(LLM_KV_HYPER_CONNECTION_START,               mhc_start);
++    ml.get_key(LLM_KV_HYPER_CONNECTION_END,                 mhc_end);
++    ml.get_key(LLM_KV_HYPER_CONNECTION_COUNT,               hparams.dsv4_hc_mult);
++    ml.get_key(LLM_KV_HYPER_CONNECTION_SINKHORN_ITERATIONS, hparams.dsv4_hc_sinkhorn_iters);
++    ml.get_key(LLM_KV_HYPER_CONNECTION_PRE_SCALE,           mhc_pre_scale);
++    ml.get_key(LLM_KV_HYPER_CONNECTION_FIXED_IDENTITY,      mhc_fixed_identity);
++
++    const uint32_t n_layer = hparams.n_layer();
++    if (hparams.n_layer_nextn > 1 || loop_count == 0 || loop_start >= loop_end || loop_end > n_layer) {
++        throw std::runtime_error("invalid SenseNova Loop layer range or count");
++    }
++    const uint64_t extra = uint64_t(loop_count - 1) * (loop_end - loop_start);
++    if (extra > n_layer - loop_end) {
++        throw std::runtime_error("SenseNova Loop execution plan exceeds the block count");
++    }
++    const uint32_t n_physical = n_layer - extra;
++    if (hparams.n_layer_nextn && hparams.is_recr(n_layer)) {
++        throw std::runtime_error("SenseNova Loop MTP requires a full-attention layer");
++    }
++    if (mhc_start >= mhc_end || mhc_end > n_physical || hparams.dsv4_hc_mult != 2 ||
++            hparams.dsv4_hc_sinkhorn_iters == 0 || hparams.dsv4_hc_sinkhorn_iters > max_sinkhorn_iterations || !std::isfinite(mhc_pre_scale) || mhc_pre_scale <= 0.0f) {
++        throw std::runtime_error("unsupported SenseNova mHC configuration");
++    }
++    if (!((mhc_end <= loop_start) ||
++          (mhc_start >= loop_start && mhc_end <= loop_end) ||
++          (mhc_start >= loop_end))) {
++        throw std::runtime_error("SenseNova mHC range crosses a Loop boundary");
++    }
++
++    layer_tensor_sources.resize(n_layer);
++    for (uint32_t il = 0; il < n_layer; ++il) {
++        const uint32_t physical = physical_layer(il);
++        layer_tensor_sources[il] = physical < loop_end ? physical : il;
++        if (hparams.is_recr(il) != hparams.is_recr(layer_tensor_sources[il])) {
++            throw std::runtime_error("SenseNova Loop visits have different attention types");
++        }
++    }
++    type = LLM_TYPE_UNKNOWN;
++}
++
++uint32_t llama_model_sensenova_loop::graph_nodes_per_tensor() const {
++    uint32_t n_mhc = mhc_end - mhc_start;
++    if (mhc_start >= loop_start && mhc_end <= loop_end) {
++        n_mhc *= loop_count;
++    }
++    // Each visit has two Sinkhorn graphs, bounded by 80 nodes each for up to 20 iterations.
++    const uint32_t sinkhorn_nodes = mhc_fixed_identity ? 0 : 160u * n_mhc;
++    const uint32_t layer_nodes = 128u * hparams.n_layer() + sinkhorn_nodes;
++    const size_t n_weights = std::max<size_t>(1, n_tensors());
++    return 64u + uint32_t((layer_nodes + n_weights - 1) / n_weights);
++}
++
++uint32_t llama_model_sensenova_loop::physical_layer(uint32_t il) const {
++    const uint32_t width = loop_end - loop_start;
++    const uint32_t extra = (loop_count - 1) * width;
++    if (il < loop_start) {
++        return il;
++    }
++    if (il < loop_end + extra) {
++        return loop_start + (il - loop_start) % width;
++    }
++    return il - extra;
++}
++
++void llama_model_sensenova_loop::load_arch_tensors(llama_model_loader & ml) {
++    llama_model_qwen35::load_arch_tensors(ml);
++    LLAMA_LOAD_LOCALS;
++    const int flags = nextn_flags(ml).trunk;
++    for (int il = 0; il < n_layer; ++il) {
++        const uint32_t physical = physical_layer(il);
++        if (layer_tensor_sources[il] != (uint32_t) il || physical < mhc_start || physical >= mhc_end) {
++            continue;
++        }
++        auto & layer = layers[il];
++        const int64_t n_route = mhc_fixed_identity ? 4 : 8;
++        layer.hc_attn_fn   = create_tensor(tn(LLM_TENSOR_HC_ATTN_FN, "weight", il), {2*n_embd, n_route}, flags);
++        layer.hc_attn_base = create_tensor(tn(LLM_TENSOR_HC_ATTN_FN, "bias",   il), {n_route}, flags);
++        layer.hc_ffn_fn    = create_tensor(tn(LLM_TENSOR_HC_FFN_FN,  "weight", il), {2*n_embd, n_route}, flags);
++        layer.hc_ffn_base  = create_tensor(tn(LLM_TENSOR_HC_FFN_FN,  "bias",   il), {n_route}, flags);
++        for (const auto * router : {layer.hc_attn_fn, layer.hc_attn_base, layer.hc_ffn_fn, layer.hc_ffn_base}) {
++            if (router && router->type != GGML_TYPE_F32) {
++                throw std::runtime_error("SenseNova mHC router tensors must be F32");
++            }
++        }
++    }
++}
++
++void llama_model_sensenova_loop::post_arch_tensors(llama_model_loader &) {
++    // Share the physical layer after loading KV scales, keeping any scale supplied for the logical slot.
++    for (uint32_t il = 0; il < layer_tensor_sources.size(); ++il) {
++        const uint32_t source = layer_tensor_sources[il];
++        if (source != il) {
++            auto & layer = layers[il];
++            auto * k_scale = layer.k_cache_s;
++            auto * v_scale = layer.v_cache_s;
++            layer = layers[source];
++            if (k_scale) {
++                layer.k_cache_s = k_scale;
++            }
++            if (v_scale) {
++                layer.v_cache_s = v_scale;
++            }
++        }
++    }
++}
++
++std::unique_ptr<llm_graph_context> llama_model_sensenova_loop::build_arch_graph(const llm_graph_params & params) const {
++    if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
++        if (!layers[hparams.n_layer()].nextn.eh_proj) {
++            throw std::runtime_error("SenseNova Loop MTP weights are not loaded");
++        }
++        return std::make_unique<llama_model_qwen35::graph_mtp>(params);
++    }
++    if (layers.empty() || !layers.front().attn_norm) {
++        throw std::runtime_error("SenseNova Loop main model weights are not loaded");
++    }
++    return std::make_unique<graph>(params);
++}
++
++static void build_sinkhorn(ggml_context * ctx, ggml_tensor * mix[4], uint32_t iterations) {
++    ggml_tensor * d0 = ggml_sub(ctx, mix[0], mix[1]);
++    ggml_tensor * d1 = ggml_sub(ctx, mix[2], mix[3]);
++    ggml_tensor * a = ggml_sub(ctx, ggml_softplus(ctx, ggml_neg(ctx, d1)), ggml_softplus(ctx, ggml_neg(ctx, d0)));
++    ggml_tensor * b = ggml_sub(ctx, ggml_softplus(ctx, d1), ggml_softplus(ctx, d0));
++
++    if (iterations > 1) {
++        ggml_tensor * hi = ggml_add(ctx, ggml_relu(ctx, a), ggml_relu(ctx, b));
++        ggml_tensor * lo = ggml_neg(ctx, ggml_add(ctx, ggml_relu(ctx, ggml_neg(ctx, a)), ggml_relu(ctx, ggml_neg(ctx, b))));
++        ggml_tensor * range = ggml_sub(ctx, hi, lo);
++        const float log_two = std::log(2.0f);
++        ggml_tensor * power = ggml_scale_bias(ctx, ggml_neg(ctx, ggml_softplus(ctx, ggml_neg(ctx, range))), 1.0f, log_two);
++        ggml_tensor * sum = nullptr;
++
++        // Power the two-stream normalization map without replacing the finite iteration count by its limit.
++        for (uint32_t n = iterations - 1; n; n >>= 1) {
++            if (n & 1) {
++                sum = sum ? ggml_sub(ctx,
++                        ggml_add(ctx, sum, ggml_softplus(ctx, ggml_sub(ctx, power, sum))),
++                        ggml_softplus(ctx, ggml_sub(ctx, ggml_add(ctx, sum, power), range))) : power;
++            }
++            if (n > 1) {
++                power = ggml_scale_bias(ctx, ggml_sub(ctx, power,
++                        ggml_softplus(ctx, ggml_sub(ctx, ggml_scale(ctx, power, 2.0f), range))), 1.0f, log_two);
++            }
++        }
++        ggml_tensor * shift = ggml_sub(ctx, ggml_softplus(ctx, ggml_sub(ctx, sum, hi)), ggml_softplus(ctx, ggml_add(ctx, sum, lo)));
++        a = ggml_add(ctx, a, shift);
++        b = ggml_add(ctx, b, shift);
++    }
++
++    mix[0] = ggml_sigmoid(ctx, a);
++    mix[1] = ggml_sigmoid(ctx, b);
++    mix[2] = ggml_sigmoid(ctx, ggml_neg(ctx, a));
++    mix[3] = ggml_sigmoid(ctx, ggml_neg(ctx, b));
++}
++
++llama_model_sensenova_loop::graph::routing llama_model_sensenova_loop::graph::build_route(
++        ggml_tensor * residual, ggml_tensor * weight, ggml_tensor * bias, int il) {
++    const auto & loop = static_cast<const llama_model_sensenova_loop &>(model);
++    const int64_t nt = residual->ne[2];
++    ggml_tensor * flat = ggml_reshape_2d(ctx0, residual, 2*n_embd, nt);
++    // The reference uses a separate RMS epsilon for the mHC router.
++    flat = ggml_rms_norm(ctx0, flat, 1e-6f);
++    ggml_tensor * logits = build_lora_mm(weight, flat);
++    if (logits->op == GGML_OP_MUL_MAT) {
++        ggml_prec_set_acc(logits, GGML_PREC_F32);
++    }
++    logits = ggml_add(ctx0, logits, bias);
++    auto row = [&](int i) {
++        return ggml_view_2d(ctx0, logits, 1, nt, logits->nb[1], i*logits->nb[0]);
++    };
++
++    routing result{};
++    ggml_tensor * a = ggml_view_2d(ctx0, residual, n_embd, nt, residual->nb[2], 0);
++    ggml_tensor * b = ggml_view_2d(ctx0, residual, n_embd, nt, residual->nb[2], residual->nb[1]);
++    result.input = ggml_add(ctx0, ggml_mul(ctx0, a, ggml_sigmoid(ctx0, row(0))), ggml_mul(ctx0, b, ggml_sigmoid(ctx0, row(1))));
++    if (loop.mhc_pre_scale != 1.0f) {
++        result.input = ggml_scale(ctx0, result.input, loop.mhc_pre_scale);
++    }
++    result.post = ggml_scale(ctx0, ggml_sigmoid(ctx0, ggml_view_2d(ctx0, logits, 2, nt, logits->nb[1], 2*sizeof(float))), 2.0f);
++    if (!loop.mhc_fixed_identity) {
++        ggml_tensor * mix[4];
++        for (int i = 0; i < 4; ++i) {
++            mix[i] = row(4 + i);
++        }
++        build_sinkhorn(ctx0, mix, hparams.dsv4_hc_sinkhorn_iters);
++        result.mix = ggml_concat(ctx0, ggml_concat(ctx0, mix[0], mix[1], 0), ggml_concat(ctx0, mix[2], mix[3], 0), 0);
++    }
++    cb(result.input, "mhc_input", il);
++    return result;
++}
++
++ggml_tensor * llama_model_sensenova_loop::graph::build_merge(
++        ggml_tensor * residual, ggml_tensor * branch, const routing & route) {
++    const int64_t nt = branch->ne[1];
++    ggml_tensor * a = ggml_view_2d(ctx0, residual, n_embd, nt, residual->nb[2], 0);
++    ggml_tensor * b = ggml_view_2d(ctx0, residual, n_embd, nt, residual->nb[2], residual->nb[1]);
++    ggml_tensor * next_a = a;
++    ggml_tensor * next_b = b;
++    if (route.mix) {
++        auto mix = [&](int i) { return ggml_view_2d(ctx0, route.mix, 1, nt, route.mix->nb[1], i*sizeof(float)); };
++        next_a = ggml_add(ctx0, ggml_mul(ctx0, a, mix(0)), ggml_mul(ctx0, b, mix(1)));
++        next_b = ggml_add(ctx0, ggml_mul(ctx0, a, mix(2)), ggml_mul(ctx0, b, mix(3)));
++    }
++    ggml_tensor * post_a = ggml_view_2d(ctx0, route.post, 1, nt, route.post->nb[1], 0);
++    ggml_tensor * post_b = ggml_view_2d(ctx0, route.post, 1, nt, route.post->nb[1], sizeof(float));
++    a = ggml_add(ctx0, next_a, ggml_mul(ctx0, branch, post_a));
++    b = ggml_add(ctx0, next_b, ggml_mul(ctx0, branch, post_b));
++    return ggml_reshape_3d(ctx0, ggml_concat(ctx0, a, b, 0), n_embd, 2, nt);
++}
++
++llama_model_sensenova_loop::graph::graph(const llm_graph_params & params) : graph_base(params) {
++    const auto & loop = static_cast<const llama_model_sensenova_loop &>(model);
++    auto * inp = build_inp_mem_hybrid();
++    ggml_tensor * inp_pos = build_inp_pos();
++    ggml_tensor * inp_out_ids = build_inp_out_ids();
++    ggml_tensor * cur = build_inp_embd(model.tok_embd);
++    ggml_tensor * streams = nullptr;
++
++    for (int il = 0; il < n_layer; ++il) {
++        const auto & layer = model.layers[il];
++        const uint32_t physical = loop.physical_layer(il);
++        const bool mhc = physical >= loop.mhc_start && physical < loop.mhc_end;
++        res->t_layer_inp[il] = cur;
++        // Start each visit to the mHC range from the reduced output of the previous visit.
++        if (mhc && physical == loop.mhc_start) {
++            streams = ggml_reshape_3d(ctx0, ggml_concat(ctx0, cur, cur, 0), n_embd, 2, cur->ne[1]);
++        }
++        routing attn_route{};
++        ggml_tensor * residual = cur;
++        if (mhc) {
++            attn_route = build_route(streams, layer.hc_attn_fn, layer.hc_attn_base, il);
++            cur = attn_route.input;
++        }
++        cur = build_norm(cur, layer.attn_norm, nullptr, LLM_NORM_RMS, il);
++        if (hparams.is_recr(il)) {
++            cur = build_layer_attn_linear(inp->get_recr(), cur, il);
++        } else {
++            cur = build_layer_attn(inp->get_attn(), cur, inp_pos, nullptr, il);
++        }
++        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
++            cur = ggml_get_rows(ctx0, cur, inp_out_ids);
++            if (mhc) {
++                streams = ggml_get_rows(ctx0, ggml_reshape_2d(ctx0, streams, 2*n_embd, streams->ne[2]), inp_out_ids);
++                streams = ggml_reshape_3d(ctx0, streams, n_embd, 2, cur->ne[1]);
++                attn_route.post = ggml_get_rows(ctx0, attn_route.post, inp_out_ids);
++                if (attn_route.mix) {
++                    attn_route.mix = ggml_get_rows(ctx0, attn_route.mix, inp_out_ids);
++                }
++            } else {
++                residual = ggml_get_rows(ctx0, residual, inp_out_ids);
++            }
++        }
++        if (mhc) {
++            streams = build_merge(streams, cur, attn_route);
++            const routing ffn_route = build_route(streams, layer.hc_ffn_fn, layer.hc_ffn_base, il);
++            cur = build_norm(ffn_route.input, layer.attn_post_norm, nullptr, LLM_NORM_RMS, il);
++            cur = build_layer_ffn(cur, il);
++            streams = build_cvec(build_merge(streams, cur, ffn_route), il);
++            ggml_tensor * a = ggml_view_2d(ctx0, streams, n_embd, streams->ne[2], streams->nb[2], 0);
++            ggml_tensor * b = ggml_view_2d(ctx0, streams, n_embd, streams->ne[2], streams->nb[2], streams->nb[1]);
++            cur = ggml_scale(ctx0, ggml_add(ctx0, a, b), 0.5f);
++        } else {
++            residual = ggml_add(ctx0, cur, residual);
++            cur = build_norm(residual, layer.attn_post_norm, nullptr, LLM_NORM_RMS, il);
++            cur = ggml_add(ctx0, build_layer_ffn(cur, il), residual);
++            cur = build_cvec(cur, il);
++        }
++        cb(cur, "l_out", il);
++    }
++    build_output(cur, inp_out_ids);
++}
+diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
+index 7907ab8..a851c69 100644
+--- a/tests/test-llama-archs.cpp
++++ b/tests/test-llama-archs.cpp
+@@ -433,6 +433,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
+         n_vocab = 3072; // TODO: should be 4096, but user code cannot get `n_vocab_out` yet [TAG_LLAMA_N_VOCAB_OUT]
+     } else if (arch == LLM_ARCH_HRM_TEXT) {
+         n_layer = 6; // 1 layer per stack x 2 h-cycles x (2 l-cycles + 1) cache slots
++    } else if (arch == LLM_ARCH_SENSENOVA_LOOP) {
++        n_layer = 6; // 4 physical layers, with the middle 2 visited twice
+     } else if (arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP) {
+         n_embd  = 128;
+         n_head  = 4;
+@@ -488,6 +490,23 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
+     ms.add_kv(LLM_KV_TIME_DECAY_EXTRA_DIM,    uint32_t(128));
+     ms.add_kv(LLM_KV_FULL_ATTENTION_INTERVAL, uint32_t(2));
+ 
++    if (arch == LLM_ARCH_SENSENOVA_LOOP) {
++        ms.add_kv(LLM_KV_LOOP_START,                           uint32_t(1));
++        ms.add_kv(LLM_KV_LOOP_END,                             uint32_t(3));
++        ms.add_kv(LLM_KV_LOOP_COUNT,                           uint32_t(2));
++        ms.add_kv(LLM_KV_HYPER_CONNECTION_START,               uint32_t(1));
++        ms.add_kv(LLM_KV_HYPER_CONNECTION_END,                 uint32_t(3));
++        ms.add_kv(LLM_KV_HYPER_CONNECTION_COUNT,               uint32_t(2));
++        ms.add_kv(LLM_KV_HYPER_CONNECTION_SINKHORN_ITERATIONS, uint32_t(20));
++        ms.add_kv(LLM_KV_HYPER_CONNECTION_PRE_SCALE,           1.0f);
++        ms.add_kv(LLM_KV_HYPER_CONNECTION_FIXED_IDENTITY,      false);
++        std::vector<uint32_t> recurrent;
++        for (uint32_t il = 0; il < n_layer; ++il) {
++            recurrent.push_back(il % 2 == 0);
++        }
++        ms.add_kv(LLM_KV_ATTENTION_RECURRENT_LAYERS, recurrent);
++    }
++
+     if (arch == LLM_ARCH_PLAMO2 || arch == LLM_ARCH_JAMBA || arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE ||
+             arch == LLM_ARCH_GRANITE_HYBRID || arch == LLM_ARCH_LFM2 || arch == LLM_ARCH_LFM2MOE || arch == LLM_ARCH_LFM3 ||
+             arch == LLM_ARCH_KIMI_LINEAR || arch == LLM_ARCH_BAILINGMOE3 || arch == LLM_ARCH_KIMI_K3 || arch == LLM_ARCH_KIMI_K31 ||
+@@ -1063,7 +1082,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
+     ms.add_kv(LLM_KV_XIELU_ALPHA_P,             1.0f);
+     ms.add_kv(LLM_KV_XIELU_BETA,                1.0f);
+     ms.add_kv(LLM_KV_XIELU_EPS,                 1.0e-7f);
+-    ms.add_kv(LLM_KV_SSM_INNER_SIZE,            arch == LLM_ARCH_QWEN3NEXT || arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_QWEN35MOE || arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_CLOVER_MOE || arch == LLM_ARCH_ZONOS3 ? 256 : 2*n_embd);
++    ms.add_kv(LLM_KV_SSM_INNER_SIZE,            arch == LLM_ARCH_QWEN3NEXT || arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_SENSENOVA_LOOP || arch == LLM_ARCH_QWEN35MOE || arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_CLOVER_MOE || arch == LLM_ARCH_ZONOS3 ? 256 : 2*n_embd);
+     ms.add_kv(LLM_KV_ROUTER_HIDDEN_SIZE,        n_embd);
+     ms.add_kv(LLM_KV_SSM_CONV_KERNEL,           uint32_t(arch == LLM_ARCH_ZAYA1 ? 2 : 4)); // ZAYA CCA convs have kernel 2
+     ms.add_kv(LLM_KV_SSM_STATE_SIZE,            uint32_t(128));

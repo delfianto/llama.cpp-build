@@ -1,0 +1,489 @@
+diff --git a/conversion/__init__.py b/conversion/__init__.py
+index cef409c..2a41364 100644
+--- a/conversion/__init__.py
++++ b/conversion/__init__.py
+@@ -70,6 +70,7 @@ TEXT_MODEL_MAP: dict[str, str] = {
+     "DeepseekV2ForCausalLM": "deepseek",
+     "DeepseekV3ForCausalLM": "deepseek",
+     "DeepseekV32ForCausalLM": "deepseek",
++    "DeepseekVLV2ForConditionalGeneration": "deepseek",
+     "Xing4_0ForCausalLM": "xing",
+     "DFlashDraftModel": "qwen",
+     "DFlash2DraftModel": "qwen",
+@@ -395,6 +396,7 @@ MMPROJ_MODEL_MAP: dict[str, str] = {
+     "DeepseekOCRForCausalLM": "deepseek",
+     "DeepseekV41ForCausalLM": "deepseek41",
+     "DeepseekV4ForCausalLM": "deepseek",
++    "DeepseekVLV2ForConditionalGeneration": "deepseek",
+     "Dots3NoteForCausalLM": "dots3",
+     "Dots3NoteForConditionalGeneration": "dots3",
+     "DotsOCRForCausalLM": "dotsocr",
+diff --git a/conversion/deepseek.py b/conversion/deepseek.py
+index 733a5e5..926d88f 100644
+--- a/conversion/deepseek.py
++++ b/conversion/deepseek.py
+@@ -468,6 +468,75 @@ class DeepseekV2Model(TextModel):
+                 raise ValueError(f"Unprocessed experts: {experts}")
+ 
+ 
++@ModelBase.register("DeepseekVLV2ForConditionalGeneration")
++@ModelBase.example("deepseek-community/deepseek-vl2-tiny")
++class DeepseekVLV2VisionModel(MmprojModel):
++    def set_gguf_parameters(self):
++        super().set_gguf_parameters()
++        self.gguf_writer.add_clip_projector_type(gguf.VisionProjectorType.DEEPSEEKVL2)
++        self.gguf_writer.add_vision_attention_layernorm_eps(self.find_vparam(["layer_norm_eps"], optional=True) or 1e-6)
++        self.gguf_writer.add_vision_use_gelu(True)
++        self.gguf_writer.add_vision_projector_scale_factor(self.global_config.get("downsample_ratio", 2))
++        # candidate_resolutions are [width, height] pairs, mtmd reads a flat w, h list
++        self.gguf_writer.add_vision_image_grid_pinpoints([v for w, h in self.preprocessor_config["candidate_resolutions"] for v in (w, h)])
++
++    @classmethod
++    def filter_tensors(cls, item: tuple[str, Callable[[], Tensor]]) -> tuple[str, Callable[[], Tensor]] | None:
++        if item[0] == "lm_head.weight":
++            return None
++        return super().filter_tensors(item)
++
++    def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
++        if name.endswith("view_separator"):
++            data_torch = data_torch.unsqueeze(0)
++        if name.endswith("multi_modal_projector.linear_1.weight"):
++            # HF merges each 2x2 patch block with F.unfold, channel = c*4 + ky*2 + kx;
++            # mtmd's patch merge gives channel = ky*2*C + kx*C + c, so reorder the input columns
++            ratio = self.global_config.get("downsample_ratio", 2)
++            n_out, n_in = data_torch.shape
++            data_torch = data_torch.reshape(n_out, n_in // (ratio * ratio), ratio, ratio).permute(0, 2, 3, 1).reshape(n_out, n_in)
++        yield from super().modify_tensors(data_torch, name, bid)
++
++
++@ModelBase.register("DeepseekVLV2ForConditionalGeneration")
++@ModelBase.example("deepseek-community/deepseek-vl2-tiny")
++class DeepseekVLV2TextModel(DeepseekV2Model):
++    # the tiny decoder is MHA, the same as DeepSeek-OCR; small and base use MLA
++    model_arch = gguf.MODEL_ARCH.DEEPSEEK2OCR
++
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        if self.hparams.get("model_type") != "deepseek_ocr2_text":
++            raise NotImplementedError(f"DeepSeek-VL2: text model type {self.hparams.get('model_type')!r} is not supported yet, only the MHA decoder of deepseek-vl2-tiny")
++
++    def set_gguf_parameters(self):
++        layer_types = self.hparams["mlp_layer_types"]
++        n_dense = layer_types.index("sparse") if "sparse" in layer_types else len(layer_types)
++        if any(t != "sparse" for t in layer_types[n_dense:]):
++            raise ValueError(f"DeepSeek-VL2: dense layers must all come first, got mlp_layer_types={layer_types}")
++        self.hparams["first_k_dense_replace"] = n_dense
++        self.hparams["qk_rope_head_dim"] = self.hparams["head_dim"]
++        super().set_gguf_parameters()
++
++    @classmethod
++    def filter_tensors(cls, item: tuple[str, Callable[[], Tensor]]) -> tuple[str, Callable[[], Tensor]] | None:
++        if item[0].endswith("view_separator"):
++            return None
++        return super().filter_tensors(item)
++
++    def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
++        # experts are stored fused: gate_up_proj [n_expert, 2 * n_ff, n_embd] (gate first) and down_proj [n_expert, n_embd, n_ff]
++        if name.endswith("mlp.experts.gate_up_proj"):
++            gate, up = data_torch.chunk(2, dim=1)
++            yield from super(DeepseekV2Model, self).modify_tensors(gate, f"model.layers.{bid}.mlp.experts.gate_proj.weight", bid)
++            yield from super(DeepseekV2Model, self).modify_tensors(up, f"model.layers.{bid}.mlp.experts.up_proj.weight", bid)
++            return
++        if name.endswith("mlp.experts.down_proj"):
++            yield from super(DeepseekV2Model, self).modify_tensors(data_torch, f"model.layers.{bid}.mlp.experts.down_proj.weight", bid)
++            return
++        yield from super().modify_tensors(data_torch, name, bid)
++
++
+ @ModelBase.register("DeepseekV32ForCausalLM")
+ @ModelBase.example("deepseek-ai/DeepSeek-V3.2-Exp")
+ class DeepseekV32Model(DeepseekV2Model):
+diff --git a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
+index cdcaf22..840766a 100644
+--- a/gguf-py/gguf/constants.py
++++ b/gguf-py/gguf/constants.py
+@@ -8135,6 +8135,7 @@ class VisionProjectorType:
+     DOTS3NOTE_A = "dots3note_a" # audio
+     DEEPSEEKOCR = "deepseekocr"
+     DEEPSEEKOCR2 = "deepseekocr2"
++    DEEPSEEKVL2 = "deepseekvl2"
+     DEEPSEEK4V = "deepseek4v"
+     DEEPSEEK41V = "deepseek41v"
+     LFM2A = "lfm2a" # audio
+diff --git a/gguf-py/gguf/tensor_mapping.py b/gguf-py/gguf/tensor_mapping.py
+index 06c70d4..9469a42 100644
+--- a/gguf-py/gguf/tensor_mapping.py
++++ b/gguf-py/gguf/tensor_mapping.py
+@@ -2199,6 +2199,7 @@ class TensorNameMap:
+ 
+         MODEL_TENSOR.V_ENC_EMBD_VSEP: (
+             "model.view_seperator",  # Deepseek-OCR
++            "model.view_separator",  # Deepseek-VL2
+             "vit.perceive.image_sep", # HunyuanVL
+         ),
+ 
+diff --git a/tools/mtmd/CMakeLists.txt b/tools/mtmd/CMakeLists.txt
+index 460c96f..fc4d023 100644
+--- a/tools/mtmd/CMakeLists.txt
++++ b/tools/mtmd/CMakeLists.txt
+@@ -109,6 +109,7 @@ add_library(mtmd
+             models/voxtral-rt.cpp
+             models/deepseekocr.cpp
+             models/deepseekocr2.cpp
++            models/deepseekvl2.cpp
+             models/mobilenetv5.cpp
+             models/youtuvl.cpp
+             models/yasa2.cpp
+diff --git a/tools/mtmd/models/deepseekocr.cpp b/tools/mtmd/models/deepseekocr.cpp
+index f8feb73..efb4896 100644
+--- a/tools/mtmd/models/deepseekocr.cpp
++++ b/tools/mtmd/models/deepseekocr.cpp
+@@ -383,20 +383,32 @@ ggml_cgraph * mtmd_graph_deepseekocr::build() {
+     cur = ggml_mul_mat(ctx0, model.mm_fc_w, cur);
+     cur = ggml_add(ctx0, cur, model.mm_fc_b);
+ 
++    cur = build_layout(cur, is_overview, n_tiles_per_row, n_rows_batch);
++
++    cb(cur, "dsocr_output", -1);
++
++    ggml_build_forward_expand(gf, cur);
++    return gf;
++}
++
++// global view: one newline per row + trailing view separator
++// tile rows: interleave the tiles of each row, one newline per row
++ggml_tensor * mtmd_graph_deepseekocr::build_layout(ggml_tensor * cur, bool is_overview, int n_tiles_per_row, int n_rows_batch) {
++    const int64_t n_batch_ov = cur->ne[2];
+     if (is_overview) {
+         // global view: weave one newline per row + trailing view separator
+         const auto h     = static_cast<int>(std::sqrt(static_cast<float>(cur->ne[1])));
+         const auto w     = h;
+         const auto n_dim = cur->ne[0];
+ 
+-        ggml_tensor * imgnl = ggml_repeat_4d(ctx0, model.image_newline, n_dim, 1, h, n_batch);
+-        cur = ggml_reshape_4d(ctx0, cur, n_dim, w, h, n_batch);
+-        cur = ggml_reshape_3d(ctx0, ggml_concat(ctx0, cur, imgnl, 1), n_dim, (w + 1) * h, n_batch);
+-        ggml_tensor * vs = ggml_repeat_4d(ctx0, model.view_seperator, n_dim, 1, n_batch, 1);
++        ggml_tensor * imgnl = ggml_repeat_4d(ctx0, model.image_newline, n_dim, 1, h, n_batch_ov);
++        cur = ggml_reshape_4d(ctx0, cur, n_dim, w, h, n_batch_ov);
++        cur = ggml_reshape_3d(ctx0, ggml_concat(ctx0, cur, imgnl, 1), n_dim, (w + 1) * h, n_batch_ov);
++        ggml_tensor * vs = ggml_repeat_4d(ctx0, model.view_seperator, n_dim, 1, n_batch_ov, 1);
+         cur = ggml_concat(ctx0, cur, vs, 1);  // (n_dim, h*(w+1) + 1, n_batch)
+     } else {
+         // tile row: interleave tiles within each row, add newline per row
+-        const int  grid_x = static_cast<int>(std::sqrt(static_cast<float>(clip_n_patches)));
++        const int  grid_x = static_cast<int>(std::sqrt(static_cast<float>(cur->ne[1])));
+         const int  grid_y = grid_x;
+         const auto n_dim  = cur->ne[0];
+ 
+@@ -421,8 +433,5 @@ ggml_cgraph * mtmd_graph_deepseekocr::build() {
+         cur = ggml_reshape_3d(ctx0, cur, n_dim, (grid_x * n_tiles_per_row + 1) * grid_y, n_rows_batch);
+     }
+ 
+-    cb(cur, "dsocr_output", -1);
+-
+-    ggml_build_forward_expand(gf, cur);
+-    return gf;
++    return cur;
+ }
+diff --git a/tools/mtmd/models/deepseekvl2.cpp b/tools/mtmd/models/deepseekvl2.cpp
+new file mode 100644
+index 0000000..c906d1c
+--- /dev/null
++++ b/tools/mtmd/models/deepseekvl2.cpp
+@@ -0,0 +1,64 @@
++#include "models.h"
++
++ggml_cgraph * mtmd_graph_deepseekvl2::build() {
++    ggml_tensor * inp_raw = build_inp_raw();
++
++    const bool is_overview = img.add_viewsep;
++    // number of images in this graph call: overviews, or "row" images that hold n_tiles_per_row tiles stacked on Y
++    const int n_rows_batch = n_batch;
++    int n_tiles_per_row = 0;
++    int n_tiles = n_batch;
++
++    if (!is_overview) {
++        for (auto & entry : img_batch->entries) {
++            if (entry.add_viewsep) {
++                throw std::runtime_error("DeepSeek-VL2: mixed overview and non-overview images in batch");
++            }
++            if (entry.nx() != img.nx() || entry.ny() != img.ny()) {
++                throw std::runtime_error("DeepSeek-VL2: mixed image sizes in batch");
++            }
++        }
++        GGML_ASSERT(img.ny() >= img.nx() && img.ny() % img.nx() == 0);
++        n_tiles_per_row = img.ny() / img.nx();
++
++        // [tile, tile * n_tiles_per_row, 3, n_rows_batch] -> [tile, tile, 3, n_tiles_per_row * n_rows_batch]
++        inp_raw = ggml_reshape_4d(ctx0, inp_raw, img.nx() * img.nx(), n_tiles_per_row, 3, n_rows_batch);
++        inp_raw = ggml_cont(ctx0, ggml_permute(ctx0, inp_raw, 0, 2, 1, 3));
++        inp_raw = ggml_reshape_4d(ctx0, inp_raw, img.nx(), img.nx(), 3, n_tiles_per_row * n_rows_batch);
++        n_tiles = n_tiles_per_row * n_rows_batch;
++    }
++
++    const int side = img.nx() / patch_size;
++
++    ggml_tensor * inp = ggml_conv_2d(ctx0, model.patch_embeddings_0, inp_raw, patch_size, patch_size, 0, 0, 1, 1);
++    inp = ggml_reshape_3d(ctx0, inp, side * side, n_embd, n_tiles);
++    inp = ggml_cont(ctx0, ggml_transpose(ctx0, inp));
++    inp = ggml_add(ctx0, inp, model.patch_bias);
++
++    ggml_tensor * cur = build_vit(inp, side * side, NORM_TYPE_NORMAL, hparams.ffn_op, model.position_embeddings, nullptr);
++
++    // merge each 2x2 block of patches into one token, zero-padding an odd side (27 -> 28)
++    const int merge  = hparams.n_merge;
++    const int side_m = (side + merge - 1) / merge;
++    const int side_p = side_m * merge;
++    cur = ggml_reshape_4d(ctx0, cur, n_embd, side, side, n_tiles);
++    cur = ggml_pad(ctx0, cur, 0, side_p - side, side_p - side, 0);
++    cur = ggml_reshape_4d(ctx0, cur, n_embd * merge, side_m, side_p, n_tiles);
++    cur = ggml_permute(ctx0, cur, 0, 2, 1, 3);
++    cur = ggml_cont_4d(ctx0, cur, n_embd * merge * merge, side_m, side_m, n_tiles);
++    cur = ggml_permute(ctx0, cur, 0, 2, 1, 3);
++    cur = ggml_cont_3d(ctx0, cur, n_embd * merge * merge, side_m * side_m, n_tiles);
++    cb(cur, "dsvl2_merged", -1);
++
++    cur = build_ffn(cur,
++            model.mm_1_w, model.mm_1_b,
++            nullptr, nullptr,
++            model.mm_2_w, model.mm_2_b,
++            FFN_GELU_ERF, -1);
++
++    cur = build_layout(cur, is_overview, n_tiles_per_row, n_rows_batch);
++    cb(cur, "dsvl2_output", -1);
++
++    ggml_build_forward_expand(gf, cur);
++    return gf;
++}
+diff --git a/tools/mtmd/models/models.h b/tools/mtmd/models/models.h
+index 3f41c8a..54b1dd4 100644
+--- a/tools/mtmd/models/models.h
++++ b/tools/mtmd/models/models.h
+@@ -199,6 +199,7 @@ struct mtmd_graph_deepseekocr : mtmd_graph {
+     mtmd_graph_deepseekocr(mtmd_subcontext * ctx, const mtmd_image_f32 & img) : mtmd_graph(ctx, img) {}
+     ggml_cgraph * build() override;
+     ggml_tensor * build_sam(ggml_tensor * inp); // build the SAM model
++    ggml_tensor * build_layout(ggml_tensor * cur, bool is_overview, int n_tiles_per_row, int n_rows_batch);
+     ggml_tensor * rel_pos_indices_local  = nullptr;
+     ggml_tensor * rel_pos_indices_global = nullptr;
+     bool support_batch() const override { return true; }
+@@ -210,6 +211,13 @@ struct mtmd_graph_deepseekocr2 : mtmd_graph_deepseekocr {
+     bool support_batch() const override { return true; }
+ };
+ 
++// SigLIP tower + 2x2 patch merge + MLP, then the DeepSeek-OCR token layout
++struct mtmd_graph_deepseekvl2 : mtmd_graph_deepseekocr {
++    mtmd_graph_deepseekvl2(mtmd_subcontext * ctx, const mtmd_image_f32 & img) : mtmd_graph_deepseekocr(ctx, img) {}
++    ggml_cgraph * build() override;
++    bool support_batch() const override { return true; }
++};
++
+ struct mtmd_graph_conformer : mtmd_graph {
+     // full attention over the clip, longer audio is cut in chunks of at most this length
+     static constexpr int max_chunk_seconds = 30;
+diff --git a/tools/mtmd/mtmd-graph.cpp b/tools/mtmd/mtmd-graph.cpp
+index d3e9a42..45fff04 100644
+--- a/tools/mtmd/mtmd-graph.cpp
++++ b/tools/mtmd/mtmd-graph.cpp
+@@ -933,6 +933,10 @@ std::unique_ptr<mtmd_graph> mtmd_get_graph_builder(mtmd_subcontext * ctx, const
+              {
+                 builder = std::make_unique<mtmd_graph_deepseekocr2>(ctx, img);
+             } break;
++        case PROJECTOR_TYPE_DEEPSEEKVL2:
++            {
++                builder = std::make_unique<mtmd_graph_deepseekvl2>(ctx, img);
++            } break;
+         case PROJECTOR_TYPE_LFM2A:
+         case PROJECTOR_TYPE_D1OMNI_A:
+             {
+diff --git a/tools/mtmd/mtmd-image.cpp b/tools/mtmd/mtmd-image.cpp
+index 16f1cdb..cbb4855 100644
+--- a/tools/mtmd/mtmd-image.cpp
++++ b/tools/mtmd/mtmd-image.cpp
+@@ -1761,6 +1761,46 @@ mtmd_image_preproc_out mtmd_image_preprocessor_deepseek41v::preprocess(const mtm
+     return out;
+ }
+ 
++mtmd_image_preproc_out mtmd_image_preprocessor_deepseekvl2::preprocess(const mtmd_image_u8 & img) const {
++    GGML_ASSERT(!hparams.image_res_candidates.empty());
++    const int tile_size = hparams.image_size;
++    mtmd_image_preproc_out output;
++
++    mtmd_image_u8 overview;
++    img_tool::resize(img, overview, {tile_size, tile_size}, hparams.image_resize_algo, PAD_NEAREST, hparams.image_pad_color);
++    output.append_overview(hparams, overview, true);
++    output.overview.add_viewsep = true;
++
++    // there is always at least one tile, even for a small image
++    const mtmd_image_size best = select_best_resolution(img.get_size(), hparams.image_res_candidates);
++    const int grid_w = best.width  / tile_size;
++    const int grid_h = best.height / tile_size;
++
++    mtmd_image_u8 refined;
++    img_tool::resize(img, refined, best, hparams.image_resize_algo, PAD_NEAREST, hparams.image_pad_color);
++
++    // stack the tiles of one row on Y so the graph stitches the row in one pass
++    for (int row = 0; row < grid_h; row++) {
++        mtmd_image_u8 row_img;
++        row_img.set_size({tile_size, tile_size * grid_w}, refined.is_placeholder());
++        if (!refined.is_placeholder()) {
++            for (int col = 0; col < grid_w; col++) {
++                for (int py = 0; py < tile_size; py++) {
++                    for (int px = 0; px < tile_size; px++) {
++                        row_img.set_pixel(px, col * tile_size + py, refined.get_pixel(col * tile_size + px, row * tile_size + py));
++                    }
++                }
++            }
++        }
++        output.append(hparams, row_img, true);
++    }
++
++    LOG_DBG("%s: grid size: %d x %d + global view\n", __func__, grid_w, grid_h);
++    output.grid_x = 1;
++    output.grid_y = grid_h;
++    return output;
++}
++
+ mtmd_image_preproc_out mtmd_image_preprocessor_deepseekocr::preprocess(const mtmd_image_u8 & img) const {
+     mtmd_image_preproc_out output;
+     int grid_w = 0;
+diff --git a/tools/mtmd/mtmd-image.h b/tools/mtmd/mtmd-image.h
+index 31cddf6..379f0b8 100644
+--- a/tools/mtmd/mtmd-image.h
++++ b/tools/mtmd/mtmd-image.h
+@@ -287,6 +287,12 @@ struct mtmd_image_preprocessor_cohere2v : mtmd_image_preprocessor_llava_uhd {
+     slice_instructions get_slice_instructions(const mtmd_image_size & original_size) const override;
+ };
+ 
++// DeepSeek-VL2: global view + llava-style best-fit tile grid, both padded to keep the aspect ratio
++struct mtmd_image_preprocessor_deepseekvl2 : mtmd_image_preprocessor_llava_uhd {
++    mtmd_image_preprocessor_deepseekvl2(const mtmd_model * model) : mtmd_image_preprocessor_llava_uhd(model) {}
++    mtmd_image_preproc_out preprocess(const mtmd_image_u8 & img) const override;
++};
++
+ // DeepSeek-OCR (v1/v2) global view + optional local tile grid
+ struct mtmd_image_preprocessor_deepseekocr : mtmd_image_preprocessor {
+     mtmd_image_preprocessor_deepseekocr(const mtmd_model * model)
+diff --git a/tools/mtmd/mtmd-impl.h b/tools/mtmd/mtmd-impl.h
+index bd3ec22..b5f73e2 100644
+--- a/tools/mtmd/mtmd-impl.h
++++ b/tools/mtmd/mtmd-impl.h
+@@ -589,6 +589,7 @@ enum projector_type {
+     PROJECTOR_TYPE_DOTS3NOTE_A,
+     PROJECTOR_TYPE_DEEPSEEKOCR,
+     PROJECTOR_TYPE_DEEPSEEKOCR2,
++    PROJECTOR_TYPE_DEEPSEEKVL2,
+     PROJECTOR_TYPE_DEEPSEEK4V,
+     PROJECTOR_TYPE_DEEPSEEK41V,
+     PROJECTOR_TYPE_LFM2A,
+@@ -698,6 +699,7 @@ static std::map<projector_type, std::string> PROJECTOR_TYPE_NAMES = {
+     { PROJECTOR_TYPE_DOTS3NOTE_A,       "dots3note_a"},
+     { PROJECTOR_TYPE_DEEPSEEKOCR,       "deepseekocr"},
+     { PROJECTOR_TYPE_DEEPSEEKOCR2,      "deepseekocr2"},
++    { PROJECTOR_TYPE_DEEPSEEKVL2,       "deepseekvl2"},
+     { PROJECTOR_TYPE_DEEPSEEK4V,        "deepseek4v"},
+     { PROJECTOR_TYPE_DEEPSEEK41V,       "deepseek41v"},
+     { PROJECTOR_TYPE_LFM2A,             "lfm2a"},
+diff --git a/tools/mtmd/mtmd-model.cpp b/tools/mtmd/mtmd-model.cpp
+index 4c5ab96..24c14ee 100644
+--- a/tools/mtmd/mtmd-model.cpp
++++ b/tools/mtmd/mtmd-model.cpp
+@@ -1348,6 +1348,16 @@ struct mtmd_model_loader {
+                                 __func__, hparams.preproc_min_tiles, hparams.preproc_max_tiles));
+                         }
+                      } break;
++                case PROJECTOR_TYPE_DEEPSEEKVL2:
++                    {
++                        hparams.n_merge = 2;
++                        hparams.image_resize_algo = RESIZE_ALGO_BICUBIC;
++                        hparams.image_pad_color = {127, 127, 127};
++                        get_u32(KEY_PROJ_SCALE_FACTOR, hparams.n_merge, false);
++                        if (hparams.image_res_candidates.empty()) {
++                            throw std::runtime_error(mtmd_format("%s: DeepSeek-VL2 requires image_grid_pinpoints\n", __func__));
++                        }
++                    } break;
+                 case PROJECTOR_TYPE_HUNYUANVL:
+                     {
+                         hparams.n_merge = 2;
+@@ -4237,6 +4247,15 @@ struct mtmd_model_loader {
+                     model.resample_query_768  = get_tensor(mtmd_format(TN_RESMPL_QUERY, 768, "weight"), false);
+                     model.resample_query_1024 = get_tensor(mtmd_format(TN_RESMPL_QUERY, 1024, "weight"), false);
+                  } break;
++            case PROJECTOR_TYPE_DEEPSEEKVL2:
++                {
++                    model.mm_1_w         = get_tensor(mtmd_format(TN_LLAVA_PROJ, 1, "weight"));
++                    model.mm_1_b         = get_tensor(mtmd_format(TN_LLAVA_PROJ, 1, "bias"));
++                    model.mm_2_w         = get_tensor(mtmd_format(TN_LLAVA_PROJ, 2, "weight"));
++                    model.mm_2_b         = get_tensor(mtmd_format(TN_LLAVA_PROJ, 2, "bias"));
++                    model.image_newline  = get_tensor(TN_IMAGE_NEWLINE);
++                    model.view_seperator = get_tensor(TN_IMAGE_SEPERATOR);
++                } break;
+             case PROJECTOR_TYPE_GEMMA4A:
+                 {
+                     for (int i = 0; i < 2; i++) {
+@@ -5039,6 +5058,8 @@ int mtmd_model::n_output_tokens_x(const mtmd_image_f32 * img, bool is_video) con
+         case PROJECTOR_TYPE_DEEPSEEKOCR:
+         case PROJECTOR_TYPE_DEEPSEEKOCR2:
+             return (img->nx() / params.patch_size) / 4;
++        case PROJECTOR_TYPE_DEEPSEEKVL2:
++            return (img->nx() / params.patch_size + params.n_merge - 1) / params.n_merge;
+         default:
+             break;
+     }
+@@ -5365,6 +5386,17 @@ int mtmd_model::n_output_tokens(const mtmd_image_f32 * img, bool is_video) const
+                 int oh = (img->ny() / patch_size) / merge;
+                 n_patches = (ow + 1) * oh;
+             } break;
++        case PROJECTOR_TYPE_DEEPSEEKVL2:
++        {
++            // one tile = side x side merged tokens; the image is a global view or a row of tiles stacked on Y
++            const int side    = (img->nx() / patch_size + hparams.n_merge - 1) / hparams.n_merge;
++            const int n_tiles = img->ny() / img->nx();
++            if (img->add_viewsep) {
++                n_patches = side * (side + 1) + 1; // newline per row + view separator
++            } else {
++                n_patches = (side * n_tiles + 1) * side; // newline per row of the stitched tiles
++            }
++        } break;
+         case PROJECTOR_TYPE_DEEPSEEKOCR2:
+         {
+             // 1024 global view -> 256 query tokens + 1 view separator = 257;
+@@ -5626,6 +5658,8 @@ int mtmd_model::n_mmproj_embd() const {
+         case PROJECTOR_TYPE_DEEPSEEKOCR:
+         case PROJECTOR_TYPE_DEEPSEEKOCR2:
+             return mm_fc_w->ne[1];
++        case PROJECTOR_TYPE_DEEPSEEKVL2:
++            return mm_2_w->ne[1];
+         case PROJECTOR_TYPE_LFM2A:
+             return position_embeddings->ne[0];
+         case PROJECTOR_TYPE_D1OMNI_A:
+diff --git a/tools/mtmd/mtmd-subcontext.cpp b/tools/mtmd/mtmd-subcontext.cpp
+index 25dc25c..9147933 100644
+--- a/tools/mtmd/mtmd-subcontext.cpp
++++ b/tools/mtmd/mtmd-subcontext.cpp
+@@ -2519,6 +2519,7 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
+         case PROJECTOR_TYPE_ZONOS3_SPKENC:
+         case PROJECTOR_TYPE_FISH_S2_SPKENC:
+         case PROJECTOR_TYPE_VOXCPM2_SPKENC:
++        case PROJECTOR_TYPE_DEEPSEEKVL2:
+         case PROJECTOR_TYPE_REVERB_SPKENC:
+             {
+                 // do nothing
+diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
+index e6a9239..a6f2afc 100644
+--- a/tools/mtmd/mtmd.cpp
++++ b/tools/mtmd/mtmd.cpp
+@@ -1420,6 +1420,12 @@ struct mtmd_context {
+                     img_end = "<image|>";
+                     image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
+                 } break;
++            case PROJECTOR_TYPE_DEEPSEEKVL2:
++                {
++                    // global view first, then the tile rows
++                    image_preproc = std::make_unique<mtmd_image_preprocessor_deepseekvl2>(models.v.get());
++                    ov_img_first = true;
++                } break;
+             case PROJECTOR_TYPE_DEEPSEEKOCR:
+             case PROJECTOR_TYPE_DEEPSEEKOCR2:
+                 {

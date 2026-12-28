@@ -1,0 +1,449 @@
+diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
+index 901d54f..55dc1b4 100644
+--- a/ggml/src/ggml-cuda/fusion.cu
++++ b/ggml/src/ggml-cuda/fusion.cu
+@@ -2174,6 +2174,63 @@ static int ggml_cuda_try_fuse_mul_mat_vec_q_group(ggml_backend_cuda_context * cu
+ }
+ 
+ // try and fuse nodes and return the number of nodes to skip
++static bool ggml_cuda_tensors_same_layout(const ggml_tensor * a, const ggml_tensor * b) {
++    return a->data == b->data && a->type == b->type && ggml_are_same_shape(a, b) && ggml_are_same_stride(a, b);
++}
++
++// RMS_NORM -> MUL(w) -> [views] -> UNARY(gate) -> MUL with a SILU or SIGMOID gate (gated norm of the GDN output)
++static int ggml_cuda_try_fuse_rms_norm_gate(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
++    if (!ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL }, {})) {
++        return 0;
++    }
++
++    // the views of the gate can sit between the MUL and the UNARY
++    int u = i + 2;
++    while (u < cgraph->n_nodes && u < i + 6 && ggml_cuda_is_view_or_noop(cgraph->nodes[u])) {
++        ++u;
++    }
++    const int     idxs[]    = { i, i + 1, u, u + 1 };
++    const ggml_op ops[]     = { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_UNARY, GGML_OP_MUL };
++    const int     outputs[] = { u + 1 };
++    if (u + 1 >= cgraph->n_nodes || !ggml_can_fuse_subgraph_ext(cgraph, idxs, 4, ops, outputs, 1)) {
++        return 0;
++    }
++
++    ggml_tensor * rms   = cgraph->nodes[i];
++    ggml_tensor * mul   = cgraph->nodes[i + 1];
++    ggml_tensor * unary = cgraph->nodes[u];
++    ggml_tensor * gmul  = cgraph->nodes[u + 1];
++
++    const ggml_unary_op op = ggml_get_unary_op(unary);
++    if (op != GGML_UNARY_OP_SILU && op != GGML_UNARY_OP_SIGMOID) {
++        return 0;
++    }
++    if (!((gmul->src[0] == mul && gmul->src[1] == unary) || (gmul->src[0] == unary && gmul->src[1] == mul))) {
++        return 0;
++    }
++
++    const ggml_tensor * x    = rms->src[0];
++    const ggml_tensor * w    = mul->src[0] == rms ? mul->src[1] : mul->src[0];
++    const ggml_tensor * gate = unary->src[0];
++    if (gate->type != x->type || unary->type != x->type || gmul->type != x->type || gate->nb[0] != ggml_type_size(gate->type) ||
++            !ggml_are_same_shape(mul, x) || !ggml_are_same_shape(gate, x) || !ggml_are_same_shape(gmul, x) || !ggml_is_contiguous(gmul)) {
++        return 0;
++    }
++
++    // a block reads its row of x and a thread reads its value of the gate before it writes them: only an exact alias is safe
++    if (ggml_cuda_tensors_overlap(gmul, w)) {
++        return 0;
++    }
++    for (const ggml_tensor * src : { x, gate }) {
++        if (ggml_cuda_tensors_overlap(gmul, src) && !ggml_cuda_tensors_same_layout(gmul, src)) {
++            return 0;
++        }
++    }
++
++    ggml_cuda_op_rms_norm_fused_gate(*cuda_ctx, rms, mul, unary, gmul);
++    return u + 1 - i;
++}
++
+ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+     if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
+         return n;
+@@ -2199,6 +2256,12 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+         }
+     }
+ 
++    if (node->op == GGML_OP_RMS_NORM) {
++        if (int n = ggml_cuda_try_fuse_rms_norm_gate(cuda_ctx, cgraph, i)) {
++            return n;
++        }
++    }
++
+     // a scaled matmul only takes part in the gate/up/GLU fusion, which passes its weight scale on
+     const bool scaled_mm = (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) && ggml_get_src_scale(node, 0);
+ 
+@@ -2764,6 +2827,48 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+     return 0;
+ }
+ 
++// keep the inputs of ggml_cuda_try_fuse_rms_norm_gate alive until the fused output,
++// so that the output does not get the memory of an input that the fused kernel still reads
++// no batch size checks here, graph_optimize must give the same node order for every ubatch size
++static void ggml_cuda_gate_alloc_deps(ggml_cgraph * cgraph, int i, ggml_backend_graph_optimize_params * params) {
++    ggml_tensor * node = cgraph->nodes[i];
++    if (node->op != GGML_OP_RMS_NORM || i + 3 >= cgraph->n_nodes) {
++        return;
++    }
++    ggml_tensor * mul = cgraph->nodes[i + 1];
++    if (mul->op != GGML_OP_MUL || (mul->src[0] != node && mul->src[1] != node)) {
++        return;
++    }
++    auto is_gate_op = [](const ggml_tensor * t) {
++        if (t->op != GGML_OP_UNARY) {
++            return false;
++        }
++        const ggml_unary_op op = ggml_get_unary_op(t);
++        return op == GGML_UNARY_OP_SILU || op == GGML_UNARY_OP_SIGMOID;
++    };
++    auto reads = [](const ggml_tensor * m, const ggml_tensor * a, const ggml_tensor * b) {
++        return m->op == GGML_OP_MUL && ((m->src[0] == a && m->src[1] == b) || (m->src[0] == b && m->src[1] == a));
++    };
++
++    // the gate can be computed after the norm (qwen35: the z matmul), move the norm and the MUL down to the gate
++    int u = i + 2;
++    while (u + 1 < cgraph->n_nodes && u < i + 8 && !(is_gate_op(cgraph->nodes[u]) && reads(cgraph->nodes[u + 1], mul, cgraph->nodes[u]))) {
++        ++u;
++    }
++    if (u + 1 >= cgraph->n_nodes || u >= i + 8) {
++        return;
++    }
++    bool adjacent = true;
++    for (int j = i + 2; j < u; ++j) {
++        adjacent = adjacent && ggml_cuda_is_view_or_noop(cgraph->nodes[j]);
++    }
++    if (!adjacent && !ggml_cuda_gather_nodes(cgraph, { i, i + 1 }, u, nullptr)) {
++        return;
++    }
++    params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(ggml_cuda_view_root(node->src[0])), cgraph->nodes[u + 1]);
++    params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(ggml_cuda_view_root(cgraph->nodes[u]->src[0])), cgraph->nodes[u + 1]);
++}
++
+ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
+     auto add_alloc_deps = [&](size_t start, size_t last_node) {
+ 
+@@ -2782,6 +2887,7 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
+     for (int i = 0; i < cgraph->n_nodes; ++i) {
+         ggml_cuda_gather_ssm_conv_state(cgraph, i, params);
+         ggml_cuda_gather_gdn_prologue(cgraph, i, params);
++        ggml_cuda_gate_alloc_deps(cgraph, i, params);
+     }
+     for (int i = 0; i + 5 < cgraph->n_nodes; ++i) {
+         if (cgraph->nodes[i]->op != GGML_OP_MUL_MAT_ID) {
+diff --git a/ggml/src/ggml-cuda/norm.cu b/ggml/src/ggml-cuda/norm.cu
+index fd82786..e191f68 100644
+--- a/ggml/src/ggml-cuda/norm.cu
++++ b/ggml/src/ggml-cuda/norm.cu
+@@ -5,6 +5,7 @@
+ #include "common-math.cuh"
+ #include "norm.cuh"
+ #include "convert.cuh"
++#include "unary.cuh"
+ #include <cstdint>
+ 
+ template <int block_size, bool do_multiply = false, bool do_add = false>
+@@ -122,9 +123,16 @@ struct rms_norm_convert_dst {
+     int64_t     stride_sample  = 0;
+ };
+ 
++// output gate of RMS_NORM -> MUL -> MUL(UNARY(gate)), same math as unary_gated_op_kernel
++static __device__ __forceinline__ float rms_norm_gate(const float g, const bool sigmoid) {
++    return sigmoid ? ggml_cuda_op_sigmoid_single(g) : ggml_cuda_op_silu_single(g);
++}
++
+ // x and dst are float or nv_bfloat16, mul is float, add is float or the type of x
+ // T_convert block_q8_1: also write dst as q8_1 rows in the MMVQ src1 layout, same bits as quantize_q8_1
+-template <typename T, int block_size, int vpt, bool do_vec, bool do_multiply = false, bool do_add = false, bool do_scale = false, typename T_add = float, typename T_convert = void>
++// do_gate: dst = gate_op(gate) * T(x*mul) with gate_op SIGMOID if gate_sigmoid else SILU, gate has the type and shape of x
++template <typename T, int block_size, int vpt, bool do_vec, bool do_multiply = false, bool do_add = false, bool do_scale = false, typename T_add = float, typename T_convert = void,
++          bool do_gate = false>
+ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *     x,
+                                     T *           dst,
+                                     const int     ncols,
+@@ -151,7 +159,12 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *
+                                     const uint3   add_nchannels_packed = make_uint3(0, 0, 0),
+                                     const uint3   add_nsamples_packed  = make_uint3(0, 0, 0),
+                                     const float   scale_out            = 1.0f,
+-                                    const rms_norm_convert_dst<T_convert> convert = {}) {
++                                    const rms_norm_convert_dst<T_convert> convert = {},
++                                    const T *     gate                 = nullptr,
++                                    const int64_t gate_stride_row      = 0,
++                                    const int64_t gate_stride_channel  = 0,
++                                    const int64_t gate_stride_sample   = 0,
++                                    const bool    gate_sigmoid         = false) {
+     constexpr bool do_convert = !std::is_void_v<T_convert>;
+     ggml_cuda_pdl_lc();
+     const int nrows = gridDim.x;
+@@ -162,6 +175,7 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *
+     static_assert(!do_scale || !do_multiply, "fusing scale is not supported with multiplying");
+     static_assert(!do_convert || std::is_same_v<T_convert, block_q8_1>, "only q8_1 conversion is supported");
+     static_assert(!do_convert || (do_vec && block_size % 8 == 0), "q8_1 output needs the vec path, 8 lanes per block");
++    static_assert(!do_gate || (do_multiply && !do_add && !do_scale && !do_convert), "the gate is only supported after a multiply");
+ 
+     extern __shared__ float s_sum[];
+ 
+@@ -189,6 +203,11 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *
+                 addc = add + add_sample * add_stride_sample + add_channel * add_stride_channel + add_row * add_stride_row;
+             }
+ 
++            [[maybe_unused]] const T * gatec = nullptr;
++            if constexpr (do_gate) {
++                gatec = gate + sample*gate_stride_sample + channel*gate_stride_channel + row*gate_stride_row;
++            }
++
+             if constexpr (do_vec) {
+                 const int      ncols4 = ncols / 4;
+                 [[maybe_unused]] const float4 * mul4 = (const float4 *) mulc;
+@@ -232,6 +251,13 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *
+                             r.z *= scale_out;
+                             r.w *= scale_out;
+                         }
++                        if constexpr (do_gate) {
++                            // the gate is not always 16-byte aligned, load it per value
++                            r.x = rms_norm_gate(ggml_cuda_cast<float>(gatec[4*i + 0]), gate_sigmoid) * ggml_cuda_cast<float>(ggml_cuda_cast<T>(r.x));
++                            r.y = rms_norm_gate(ggml_cuda_cast<float>(gatec[4*i + 1]), gate_sigmoid) * ggml_cuda_cast<float>(ggml_cuda_cast<T>(r.y));
++                            r.z = rms_norm_gate(ggml_cuda_cast<float>(gatec[4*i + 2]), gate_sigmoid) * ggml_cuda_cast<float>(ggml_cuda_cast<T>(r.z));
++                            r.w = rms_norm_gate(ggml_cuda_cast<float>(gatec[4*i + 3]), gate_sigmoid) * ggml_cuda_cast<float>(ggml_cuda_cast<T>(r.w));
++                        }
+                         rms_norm_store4(dstc, i, r);
+                         if constexpr (do_convert) {
+                             xs[k] = r;
+@@ -307,6 +333,10 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *
+                         const int mul_col = fastmodulo(col, mul_ncols_packed);
+                         const int add_col = fastmodulo(col, add_ncols_packed);
+                         dstc[col]         = ggml_cuda_cast<T>(scale * xi * mulc[mul_col] + ggml_cuda_cast<float>(addc[add_col]));
++                    } else if constexpr (do_gate) {
++                        const int   mul_col = fastmodulo(col, mul_ncols_packed);
++                        const float r       = ggml_cuda_cast<float>(ggml_cuda_cast<T>(scale * xi * mulc[mul_col]));
++                        dstc[col]           = ggml_cuda_cast<T>(rms_norm_gate(ggml_cuda_cast<float>(gatec[col]), gate_sigmoid) * r);
+                     } else if constexpr (do_multiply) {
+                         const int mul_col = fastmodulo(col, mul_ncols_packed);
+                         dstc[col]         = ggml_cuda_cast<T>(scale * xi * mulc[mul_col]);
+@@ -549,16 +579,17 @@ static void group_norm_f32_cuda(
+     do { \
+         const dim3 block_dims(BLOCK_SIZE, 1, 1); \
+         const ggml_cuda_kernel_launch_params launch_params{ blocks_num, block_dims, block_dims.x > WARP_SIZE ? 32 * sizeof(float) : 0, stream }; \
+-        ggml_cuda_kernel_launch(rms_norm_f32<T, BLOCK_SIZE, VPT, VEC, do_multiply, do_add, do_scale, T_add, T_convert>, launch_params, \
++        ggml_cuda_kernel_launch(rms_norm_f32<T, BLOCK_SIZE, VPT, VEC, do_multiply, do_add, do_scale, T_add, T_convert, do_gate>, launch_params, \
+             x, dst, ncols, nchannels, nsamples, stride_row, stride_channel, stride_sample, eps, \
+             mul, mul_stride_row, mul_stride_channel, mul_stride_sample, \
+             mul_ncols_packed, mul_nrows_packed, mul_nchannels_packed, mul_nsamples_packed, \
+             add, add_stride_row, add_stride_channel, add_stride_sample, \
+-            add_ncols_packed, add_nrows_packed, add_nchannels_packed, add_nsamples_packed, scale_out, convert); \
++            add_ncols_packed, add_nrows_packed, add_nchannels_packed, add_nsamples_packed, scale_out, convert, \
++            gate, gate_stride_row, gate_stride_channel, gate_stride_sample, gate_sigmoid); \
+     } while (0)
+ 
+ // returns false (and launches nothing) only with T_convert when the row does not take the vec path
+-template <bool do_multiply, bool do_add, bool do_scale, typename T_add = float, typename T_convert = void, typename T>
++template <bool do_multiply, bool do_add, bool do_scale, typename T_add = float, typename T_convert = void, bool do_gate = false, typename T>
+ static bool rms_norm_f32_dispatch(
+         const dim3     blocks_num,
+         const ggml_tensor * x_t,   T * dst,       const int ncols, const int nchannels, const int nsamples,
+@@ -567,7 +598,9 @@ static bool rms_norm_f32_dispatch(
+         const uint3    mul_ncols_packed, const uint3 mul_nrows_packed, const uint3 mul_nchannels_packed, const uint3 mul_nsamples_packed,
+         const ggml_tensor * add_t, const int64_t add_stride_row, const int64_t add_stride_channel, const int64_t add_stride_sample,
+         const uint3    add_ncols_packed, const uint3 add_nrows_packed, const uint3 add_nchannels_packed, const uint3 add_nsamples_packed,
+-        cudaStream_t   stream, const float scale_out = 1.0f, const rms_norm_convert_dst<T_convert> convert = {}) {
++        cudaStream_t   stream, const float scale_out = 1.0f, const rms_norm_convert_dst<T_convert> convert = {},
++        const T * gate = nullptr, const int64_t gate_stride_row = 0, const int64_t gate_stride_channel = 0, const int64_t gate_stride_sample = 0,
++        const bool gate_sigmoid = false) {
+     static_assert(!do_add || do_multiply, "fusing add is not supported without multiplying");
+     static_assert(!do_scale || !do_multiply, "fusing scale is not supported with multiplying");
+ 
+@@ -1025,6 +1058,50 @@ void ggml_cuda_op_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tensor *
+     });
+ }
+ 
++void ggml_cuda_op_rms_norm_fused_gate(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * mul_tensor, ggml_tensor * unary_tensor, ggml_tensor * gate_mul_tensor) {
++    const ggml_tensor * rms_norm_src = dst->src[0];
++    const ggml_tensor * mul_src      = mul_tensor->src[0] == dst ? mul_tensor->src[1] : mul_tensor->src[0];
++    const ggml_tensor * gate_src     = unary_tensor->src[0];
++    const float eps = ggml_get_op_params_f32(dst, 0);
++
++    GGML_ASSERT(rms_norm_src->type == GGML_TYPE_F32 || rms_norm_src->type == GGML_TYPE_BF16);
++    GGML_ASSERT(mul_src->type == GGML_TYPE_F32);
++    GGML_ASSERT(gate_src->type == rms_norm_src->type && gate_mul_tensor->type == rms_norm_src->type);
++    GGML_ASSERT(ggml_are_same_shape(gate_src, rms_norm_src) && ggml_are_same_shape(gate_mul_tensor, rms_norm_src));
++    GGML_ASSERT(ggml_is_contiguous(gate_mul_tensor));
++
++    const int64_t ne00 = rms_norm_src->ne[0];
++    const int64_t ne01 = rms_norm_src->ne[1];
++    const int64_t ne02 = rms_norm_src->ne[2];
++    const int64_t ne03 = rms_norm_src->ne[3];
++
++    const size_t ts0 = ggml_type_size(rms_norm_src->type);
++    GGML_ASSERT(rms_norm_src->nb[0] == ts0 && gate_src->nb[0] == ts0);
++
++    const size_t ts_mul = ggml_type_size(mul_src->type);
++    GGML_ASSERT(mul_src->nb[0] == ts_mul);
++
++    const dim3 blocks_num(ne01, MIN(ne02, UINT16_MAX), MIN(ne03, UINT16_MAX));
++    const uint3 zero_packed = make_uint3(0, 0, 0);
++
++    const ggml_unary_op op = ggml_get_unary_op(unary_tensor);
++    GGML_ASSERT(op == GGML_UNARY_OP_SILU || op == GGML_UNARY_OP_SIGMOID);
++
++    auto launch = [&](auto * dst_d) {
++        using T = std::remove_pointer_t<decltype(dst_d)>;
++        rms_norm_f32_dispatch</*do_multiply*/true, /*do_add*/false, /*do_scale*/false, float, void, /*do_gate*/true>(
++            blocks_num, rms_norm_src, dst_d, ne00, ne02, ne03,
++            rms_norm_src->nb[1] / ts0, rms_norm_src->nb[2] / ts0, rms_norm_src->nb[3] / ts0, eps,
++            mul_src, mul_src->nb[1] / ts_mul, mul_src->nb[2] / ts_mul, mul_src->nb[3] / ts_mul,
++            init_fastdiv_values(mul_src->ne[0]), init_fastdiv_values(mul_src->ne[1]),
++            init_fastdiv_values(mul_src->ne[2]), init_fastdiv_values(mul_src->ne[3]),
++            nullptr, 0, 0, 0, zero_packed, zero_packed, zero_packed, zero_packed, ctx.stream(), 1.0f, {},
++            (const T *) gate_src->data, gate_src->nb[1] / ts0, gate_src->nb[2] / ts0, gate_src->nb[3] / ts0,
++            op == GGML_UNARY_OP_SIGMOID);
++    };
++    rms_norm_launch_typed(gate_mul_tensor, launch);
++}
++
+ void ggml_cuda_op_rms_norm_fused_add(ggml_backend_cuda_context & ctx,
+                                      ggml_tensor *               dst,
+                                      ggml_tensor *               mul_tensor,
+diff --git a/ggml/src/ggml-cuda/norm.cuh b/ggml/src/ggml-cuda/norm.cuh
+index f122756..00b8b44 100644
+--- a/ggml/src/ggml-cuda/norm.cuh
++++ b/ggml/src/ggml-cuda/norm.cuh
+@@ -29,6 +29,9 @@ void ggml_cuda_op_rms_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+ 
+ void ggml_cuda_op_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * mul_tensor);
+ 
++// RMS_NORM -> MUL(w) -> MUL(UNARY(gate)) with a SILU or SIGMOID gate, written to gate_mul_tensor
++void ggml_cuda_op_rms_norm_fused_gate(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * mul_tensor, ggml_tensor * unary_tensor, ggml_tensor * gate_mul_tensor);
++
+ void ggml_cuda_op_rms_norm_scale_fused(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * scale_tensor);
+ 
+ void ggml_cuda_op_rms_norm_fused_add(ggml_backend_cuda_context & ctx,
+diff --git a/ggml/src/ggml-cuda/unary.cu b/ggml/src/ggml-cuda/unary.cu
+index e6c6e1e..257e35d 100644
+--- a/ggml/src/ggml-cuda/unary.cu
++++ b/ggml/src/ggml-cuda/unary.cu
+@@ -51,7 +51,7 @@ static __device__ __forceinline__ float op_relu(float x) {
+ }
+ 
+ static __device__ __forceinline__ float op_sigmoid(float x) {
+-    return 1.0f / (1.0f + expf(-x));
++    return ggml_cuda_op_sigmoid_single(x);
+ }
+ 
+ static __device__ __forceinline__ float op_hardsigmoid(float x) {
+diff --git a/ggml/src/ggml-cuda/unary.cuh b/ggml/src/ggml-cuda/unary.cuh
+index 0626748..513c760 100644
+--- a/ggml/src/ggml-cuda/unary.cuh
++++ b/ggml/src/ggml-cuda/unary.cuh
+@@ -99,6 +99,10 @@ __device__ __forceinline__ float ggml_cuda_op_silu_single(float x) {
+     return x / (1.0f + expf(-x));
+ }
+ 
++__device__ __forceinline__ float ggml_cuda_op_sigmoid_single(float x) {
++    return 1.0f / (1.0f + expf(-x));
++}
++
+ __device__ __forceinline__ float ggml_cuda_op_gelu_single(float x) {
+     const float GELU_COEF_A    = 0.044715f;
+     const float SQRT_2_OVER_PI = 0.79788456080286535587989211986876f;
+diff --git a/tests/test-backend-ops/fusion.cpp b/tests/test-backend-ops/fusion.cpp
+index 6afc1e2..da6ecd1 100644
+--- a/tests/test-backend-ops/fusion.cpp
++++ b/tests/test-backend-ops/fusion.cpp
+@@ -576,6 +576,71 @@ struct test_rms_norm_mul_add : public test_case {
+     }
+ };
+ 
++// GGML_OP_RMS_NORM + GGML_OP_MUL + GGML_OP_MUL(GGML_OP_UNARY) (gated norm of the gated delta net output)
++struct test_rms_norm_gate : public test_case {
++    const ggml_unary_op op;
++    const ggml_type type;
++    const std::array<int64_t, 4> ne;
++    const bool swap;          // the gate is the first MUL operand
++    const std::string layout; // "packed", "view": gate as a strided view, "reuse": the norm output is read again (no fusion)
++
++    std::string op_desc(ggml_tensor * t) override {
++        GGML_UNUSED(t);
++        return "RMS_NORM_GATE";
++    }
++
++    bool run_whole_graph() override { return true; }
++
++    std::string vars() override {
++        return "op=" + std::string(ggml_unary_op_name(op)) + "," + VARS_TO_STR4(type, ne, swap, layout);
++    }
++
++    test_rms_norm_gate(ggml_unary_op op = GGML_UNARY_OP_SIGMOID, ggml_type type = GGML_TYPE_F32,
++            std::array<int64_t, 4> ne = {128, 16, 5, 1}, bool swap = false, std::string layout = "packed")
++        : op(op), type(type), ne(ne), swap(swap), layout(std::move(layout)) {}
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        ggml_tensor * x = ggml_new_tensor(ctx, type, 4, ne.data());
++        ggml_set_name(x, "x");
++        ggml_tensor * w = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ne[0]);
++        ggml_set_name(w, "w");
++
++        ggml_tensor * z = nullptr;
++        if (layout == "view") {
++            // the gate rows of a wider tensor, as z in qwen3next
++            std::array<int64_t, 4> ne_z = ne;
++            ne_z[0] *= 3;
++            ggml_tensor * base = ggml_new_tensor(ctx, type, 4, ne_z.data());
++            ggml_set_name(base, "z_base");
++            z = ggml_view_4d(ctx, base, ne[0], ne[1], ne[2], ne[3], base->nb[1], base->nb[2], base->nb[3], ne[0]*base->nb[0]);
++        } else {
++            z = ggml_new_tensor(ctx, type, 4, ne.data());
++        }
++        ggml_set_name(z, "z");
++
++        ggml_tensor * norm = ggml_mul(ctx, ggml_rms_norm(ctx, x, 1e-6f), w);
++        ggml_tensor * gate = ggml_unary(ctx, z, op);
++        ggml_tensor * out  = swap ? ggml_mul(ctx, gate, norm) : ggml_mul(ctx, norm, gate);
++        if (layout == "reuse") {
++            out = ggml_add(ctx, out, norm);
++        }
++        ggml_set_name(out, "out");
++
++        return out;
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
++            init_tensor_uniform(t, -5.f, 5.f);
++        }
++    }
++
++    double max_nmse_err() override {
++        // fused ops round to BF16 once, the CPU rounds after each op
++        return type == GGML_TYPE_BF16 ? 1e-4 : 1e-7;
++    }
++};
++
+ // GGML_OP_ADD + GGML_OP_ADD (fused residual chain)
+ struct test_add_add : public test_case {
+     const ggml_type type;
+@@ -4290,6 +4355,20 @@ struct test_l2_norm_batch : public test_case {
+ 
+ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases) {
+ 
++    // fused gated norm
++    for (ggml_unary_op op : { GGML_UNARY_OP_SILU, GGML_UNARY_OP_SIGMOID }) {
++        for (ggml_type type : { GGML_TYPE_F32, GGML_TYPE_BF16 }) {
++            for (bool swap : { false, true }) {
++                test_cases.emplace_back(new test_rms_norm_gate(op, type, { 128, 16, 5, 1 }, swap));
++                test_cases.emplace_back(new test_rms_norm_gate(op, type, { 128, 16, 5, 1 }, swap, "view"));
++            }
++            test_cases.emplace_back(new test_rms_norm_gate(op, type, { 64, 3, 4, 2 }, false, "view"));
++            test_cases.emplace_back(new test_rms_norm_gate(op, type, { 1024, 4, 3, 1 }));
++            test_cases.emplace_back(new test_rms_norm_gate(op, type, { 130, 5, 3, 1 }, false, "view")); // not the vec path
++            test_cases.emplace_back(new test_rms_norm_gate(op, type, { 128, 16, 5, 1 }, false, "reuse")); // must not fuse
++        }
++    }
++
+     // fused relu + sqr (squared ReLU)
+     for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
+         test_cases.emplace_back(new test_relu_sqr(type, { 128, 2, 2, 2 }));

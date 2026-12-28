@@ -1,0 +1,388 @@
+diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
+index 6afca20..b90b54f 100644
+--- a/ggml/src/ggml-cuda/common-context.cuh
++++ b/ggml/src/ggml-cuda/common-context.cuh
+@@ -163,12 +163,13 @@ struct ggml_cuda_stream_context;
+ struct ggml_cuda_internal_async;
+ 
+ // [TAG_CONVERT_SCRATCH]
+-// A producer node can also write its output converted to another type, for the matmuls that read it (now: q8_1 rows of a fused RMS_NORM -> MUL for MMVQ).
++// A producer node can also write its output converted to another type, for the matmuls that read it (now: q8_1 of a fused RMS_NORM -> MUL for MMVQ or dense MMQ).
+ // graph_optimize reserves the scratch with add_scratch. producer->extra points to the scratch, scratch->extra points back to the producer.
+-// The producer sets the op_params of the scratch when it writes converted rows. They are cleared at the end of the graph_compute call that wrote them: graph_optimize only sees the producer's split, so the scratch is freed after the last reader in that split and must not be read from a later split or evaluation.
++// The producer sets the valid row count and type when it writes converted rows. The row count is cleared at the end of that graph_compute call: graph_optimize only sees the producer's split, so the scratch is freed after the last reader in that split and must not be read from a later split or evaluation.
+ enum ggml_cuda_convert_param {
+-    GGML_CUDA_CONVERT_PARAM_NROWS = 0, // rows written in the current graph_compute call, 0: none
+-    GGML_CUDA_CONVERT_PARAM_TYPE  = 1, // ggml_type of the rows
++    GGML_CUDA_CONVERT_PARAM_NROWS  = 0, // rows written in the current graph_compute call, 0: none
++    GGML_CUDA_CONVERT_PARAM_TYPE   = 1, // ggml_type of the rows
++    GGML_CUDA_CONVERT_PARAM_FORMAT = 2, // 0: MMVQ, 1 + mmq_q8_1_ds_layout: dense MMQ
+ };
+ 
+ // the convert scratch of a producer, or nullptr; only the MUL of a fused RMS_NORM -> MUL has one
+@@ -210,7 +211,8 @@ struct ggml_backend_cuda_context {
+     // at the end of graph_compute: the rows are not valid outside the call that wrote them
+     void convert_scratch_clear() {
+         for (ggml_tensor * scratch : convert_written) {
+-            memset(scratch->op_params, 0, sizeof(scratch->op_params));
++            // Keep the packing selected by graph_optimize for the next evaluation.
++            ggml_set_op_params_i32(scratch, GGML_CUDA_CONVERT_PARAM_NROWS, 0);
+         }
+         convert_written.clear();
+     }
+diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
+index 55dc1b4..90cd1c8 100644
+--- a/ggml/src/ggml-cuda/fusion.cu
++++ b/ggml/src/ggml-cuda/fusion.cu
+@@ -13,6 +13,7 @@
+ #include "mmvq.cuh"
+ #include "moe-weighted-reduction.cuh"
+ #include "norm.cuh"
++#include "quantize.cuh"
+ #include "rope.cuh"
+ #include "snake.cuh"
+ #include "softcap.cuh"
+@@ -3020,7 +3021,7 @@ static const ggml_tensor * ggml_cuda_convert_producer(const ggml_tensor * src1)
+     return src1;
+ }
+ 
+-const void * ggml_cuda_convert_lookup(const ggml_backend_cuda_context & ctx, const ggml_tensor * src1, const ggml_type type) {
++const void * ggml_cuda_convert_lookup(const ggml_backend_cuda_context & ctx, const ggml_tensor * src1, const ggml_type type, const int format, const size_t nbytes) {
+     if (ctx.curr_stream_no != 0 || !ggml_is_contiguous(src1)) {
+         return nullptr;
+     }
+@@ -3034,7 +3035,8 @@ const void * ggml_cuda_convert_lookup(const ggml_backend_cuda_context & ctx, con
+ 
+     // written in the current graph_compute call, for all rows of src1
+     if (ggml_get_op_params_i32(scratch, GGML_CUDA_CONVERT_PARAM_NROWS) != ggml_nrows(src1) ||
+-            ggml_get_op_params_i32(scratch, GGML_CUDA_CONVERT_PARAM_TYPE) != type) {
++            ggml_get_op_params_i32(scratch, GGML_CUDA_CONVERT_PARAM_TYPE) != type ||
++            ggml_get_op_params_i32(scratch, GGML_CUDA_CONVERT_PARAM_FORMAT) != format || ggml_nbytes(scratch) < nbytes) {
+         return nullptr;
+     }
+ 
+@@ -3073,10 +3075,11 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
+         return env == nullptr || atoi(env) != 0;
+     }();
+ 
+-    // producers: the MUL of a fused RMS_NORM -> MUL, it writes q8_1 rows for MMVQ
++    // producers: the MUL of a fused RMS_NORM -> MUL, it writes q8_1 rows for MMVQ or dense MMQ
+     struct producer_info {
+         int norm; // the RMS_NORM, the MUL is norm + 1
+         int last; // the last node that may read the converted rows, -1 if none
++        int format = 0;
+     };
+     std::unordered_map<const ggml_tensor *, producer_info> producers;
+ 
+@@ -3114,6 +3117,33 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
+         auto it = producers.find(ggml_cuda_convert_producer(src1));
+         if (it != producers.end() && j > it->second.norm + 1 && it->first->ne[0] == src1->ne[0]) {
+             it->second.last = std::max(it->second.last, ggml_cuda_convert_chain_end(cgraph, j));
++            if (ggml_nrows(it->first) > MMVQ_MAX_BATCH_SIZE) {
++                switch (src0->type) {
++                    case GGML_TYPE_Q4_0:
++                    case GGML_TYPE_Q4_1:
++                    case GGML_TYPE_Q5_0:
++                    case GGML_TYPE_Q5_1:
++                    case GGML_TYPE_Q8_0:
++                    case GGML_TYPE_Q2_K:
++                    case GGML_TYPE_Q3_K:
++                    case GGML_TYPE_Q4_K:
++                    case GGML_TYPE_Q5_K:
++                    case GGML_TYPE_Q6_K:
++                        break;
++                    default:
++                        continue;
++                }
++                if (node->op != GGML_OP_MUL_MAT || it->first->type != GGML_TYPE_F32 || !ggml_is_matrix(it->first) ||
++                        !ggml_are_same_shape(it->first, src1) || it->first->ne[0] % QK8_1_MMQ != 0 ||
++                        ggml_nrows(it->first) > INT32_MAX || !ggml_cuda_mmq_prec_src1_supported(ggml_prec_get_src(node, 1))) {
++                    continue;
++                }
++                const int format = 1 + mmq_get_q8_1_ds_layout(src0->type);
++                if (it->second.format != 0 && it->second.format != format) {
++                    continue;
++                }
++                it->second.format = format;
++            }
+         }
+     }
+ 
+@@ -3121,12 +3151,16 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
+         if (info.last < 0) {
+             continue;
+         }
+-        // sized for the largest MMVQ batch, so the size does not depend on the batch size
++        // Keep the fixed capacity for MMVQ; MMQ needs all prefill rows.
+         const int64_t ne0_padded = GGML_PAD(producer->ne[0], MATRIX_ROW_PADDING);
+-        const size_t  nbytes     = (size_t) MMVQ_MAX_BATCH_SIZE * ne0_padded/QK8_1 * sizeof(block_q8_1);
++        const int64_t nrows = info.format ? ggml_nrows(producer) : MMVQ_MAX_BATCH_SIZE;
++        // MMQ tiles have at most 128 columns; allow a full tile plus load alignment.
++        const size_t padding = info.format ? 128*sizeof(block_q8_1_mmq) + 1024*sizeof(int) : 0;
++        const size_t nbytes = (size_t) nrows * ne0_padded/QK8_1 * sizeof(block_q8_1) + padding;
+         ggml_tensor * scratch = params->add_scratch(params->user_data, nbytes, cgraph->nodes[info.norm], cgraph->nodes[info.last]);
+         const_cast<ggml_tensor *>(producer)->extra = scratch;
+         scratch->extra = const_cast<ggml_tensor *>(producer);
++        ggml_set_op_params_i32(scratch, GGML_CUDA_CONVERT_PARAM_FORMAT, info.format);
+     }
+ }
+ 
+diff --git a/ggml/src/ggml-cuda/fusion.cuh b/ggml/src/ggml-cuda/fusion.cuh
+index f0c5047..2eaa9a4 100644
+--- a/ggml/src/ggml-cuda/fusion.cuh
++++ b/ggml/src/ggml-cuda/fusion.cuh
+@@ -36,7 +36,7 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
+ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params);
+ 
+ // [TAG_CONVERT_SCRATCH] the rows of src1 as type, written by its producer in this evaluation, or nullptr
+-const void * ggml_cuda_convert_lookup(const ggml_backend_cuda_context & ctx, const ggml_tensor * src1, ggml_type type);
++const void * ggml_cuda_convert_lookup(const ggml_backend_cuda_context & ctx, const ggml_tensor * src1, ggml_type type, int format = 0, size_t nbytes = 0);
+ 
+ // move MUL_MATs on one src1 together for MMVQ groups, return whether groups exist (called from graph_optimize)
+ bool ggml_cuda_fusion_reorder_mul_mat_vec_q(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph);
+diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
+index 31397b5..600a976 100644
+--- a/ggml/src/ggml-cuda/mmq.cu
++++ b/ggml/src/ggml-cuda/mmq.cu
+@@ -3,6 +3,7 @@
+ #include "mmq-config.cuh"
+ #include "quantize.cuh"
+ #include "mmid.cuh"
++#include "fusion.cuh"
+ 
+ #include <climits>
+ #include <cstdint>
+@@ -311,13 +312,19 @@ void ggml_cuda_mul_mat_q(
+         const int ntj = (ne1 + J_best - 1) / J_best;
+ 
+         const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * y_block_size/y_values_per_block + src1_q8_1_padding;
+-        ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), nbytes_src1_q8_1);
++        const void * src1_q8_1_d = use_native_fp4 || !ggml_is_matrix(src1) ? nullptr : ggml_cuda_convert_lookup(
++            ctx, src1, GGML_TYPE_Q8_1, 1 + mmq_get_q8_1_ds_layout(src0->type), nbytes_src1_q8_1);
++        ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool());
++        if (src1_q8_1_d == nullptr) {
++            src1_q8_1.alloc(nbytes_src1_q8_1);
++            src1_q8_1_d = src1_q8_1.get();
++        }
+         ggml_cuda_pool_alloc<float> src1_scale(ctx.pool());
+         if (src0->type == GGML_TYPE_NVFP4 && use_native_fp4) {
+             src1_scale.alloc(ne13*ne12*ne11 + J_best-1); // Needs to be padded for unconditional memory access.
+         }
+ 
+-        {
++        if (src1_q8_1.ptr != nullptr) {
+             const int64_t s11 = src1->nb[1] / ts_src1;
+             const int64_t s12 = src1->nb[2] / ts_src1;
+             const int64_t s13 = src1->nb[3] / ts_src1;
+@@ -342,7 +349,7 @@ void ggml_cuda_mul_mat_q(
+         const int64_t s13 = ne12*s12;
+ 
+         const mmq_args args = {
+-            src0_d, src0->type, (const int *) src1_q8_1.ptr, nullptr, nullptr, dst_d, dst->type,
++            src0_d, src0->type, (const int *) src1_q8_1_d, nullptr, nullptr, dst_d, dst->type,
+             src0->type == GGML_TYPE_NVFP4 && use_native_fp4 ? src1_scale.ptr : nullptr,
+             ne00, ne01, ne1, s01, ne11, s1,
+             ne02, ne12, s02, s12, s2,
+diff --git a/ggml/src/ggml-cuda/norm.cu b/ggml/src/ggml-cuda/norm.cu
+index e191f68..4fd4c0a 100644
+--- a/ggml/src/ggml-cuda/norm.cu
++++ b/ggml/src/ggml-cuda/norm.cu
+@@ -5,6 +5,7 @@
+ #include "common-math.cuh"
+ #include "norm.cuh"
+ #include "convert.cuh"
++#include "quantize.cuh"
+ #include "unary.cuh"
+ #include <cstdint>
+ 
+@@ -121,6 +122,7 @@ struct rms_norm_convert_dst {
+     int64_t     stride_row     = 0;
+     int64_t     stride_channel = 0;
+     int64_t     stride_sample  = 0;
++    int         mmq_layout     = -1; // -1: MMVQ
+ };
+ 
+ // output gate of RMS_NORM -> MUL -> MUL(UNARY(gate)), same math as unary_gated_op_kernel
+@@ -166,6 +168,7 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *
+                                     const int64_t gate_stride_sample   = 0,
+                                     const bool    gate_sigmoid         = false) {
+     constexpr bool do_convert = !std::is_void_v<T_convert>;
++    constexpr bool do_mmq = std::is_same_v<T_convert, block_q8_1_mmq>;
+     ggml_cuda_pdl_lc();
+     const int nrows = gridDim.x;
+     const int row   = blockIdx.x;
+@@ -173,7 +176,7 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *
+ 
+     static_assert(!do_add || do_multiply, "fusing add is not supported without multiplying");
+     static_assert(!do_scale || !do_multiply, "fusing scale is not supported with multiplying");
+-    static_assert(!do_convert || std::is_same_v<T_convert, block_q8_1>, "only q8_1 conversion is supported");
++    static_assert(!do_convert || std::is_same_v<T_convert, block_q8_1> || do_mmq, "only q8_1 conversion is supported");
+     static_assert(!do_convert || (do_vec && block_size % 8 == 0), "q8_1 output needs the vec path, 8 lanes per block");
+     static_assert(!do_gate || (do_multiply && !do_add && !do_scale && !do_convert), "the gate is only supported after a multiply");
+ 
+@@ -266,7 +269,7 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *
+                 }
+ 
+                 if constexpr (do_convert) {
+-                    block_q8_1 * q8c = convert.data + sample*convert.stride_sample + channel*convert.stride_channel + row*convert.stride_row;
++                    block_q8_1 * q8c = (block_q8_1 *) convert.data + sample*convert.stride_sample + channel*convert.stride_channel + row*convert.stride_row;
+ 
+                     // one q8_1 block = 8 float4 on 8 consecutive lanes; ncols4 % 8 == 0, so a group agrees on i < ncols4
+ #pragma unroll
+@@ -282,6 +285,30 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *
+                         }
+ 
+                         float amax = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
++                        if constexpr (do_mmq) {
++                            amax = warp_reduce_max<8>(amax);
++                            const float d_inv = amax == 0.0f ? 0.0f : 127.0f / amax;
++                            const float d = amax / 127.0f;
++                            struct alignas(4) { int8_t x, y, z, w; } q;
++                            q.x = roundf(v.x*d_inv);
++                            q.y = roundf(v.y*d_inv);
++                            q.z = roundf(v.z*d_inv);
++                            q.w = roundf(v.w*d_inv);
++                            const int sum = warp_reduce_sum<8>(int(q.x) + int(q.y) + int(q.z) + int(q.w));
++                            if (valid) {
++                                block_q8_1_mmq * b = (block_q8_1_mmq *) convert.data + int64_t(4*i/QK8_1_MMQ)*nrows + row;
++                                const int iqs = 4*i % QK8_1_MMQ;
++                                ggml_cuda_memcpy_1<4>(b->qs + iqs, &q);
++                                if (iqs % 32 == 0) {
++                                    if (convert.mmq_layout == MMQ_Q8_1_DS_LAYOUT_DS4) {
++                                        b->ds4[iqs/32] = make_half2(d, d*float(sum));
++                                    } else {
++                                        b->d4[iqs/32] = d;
++                                    }
++                                }
++                            }
++                            continue;
++                        }
+                         amax = warp_reduce_max<8>(amax);
+ 
+                         const float d = amax / 127.0f;
+@@ -303,14 +330,24 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *
+                         }
+                     }
+ 
+-                    // zero padding blocks, as quantize_q8_1 writes them
+-                    for (int ib = ncols/QK8_1 + tid; ib < GGML_PAD(ncols, MATRIX_ROW_PADDING)/QK8_1; ib += block_size) {
+-                        block_q8_1 * b = q8c + ib;
++                    if constexpr (do_mmq) {
++                        for (int ib = ncols/QK8_1_MMQ + tid; ib < GGML_PAD(ncols, MATRIX_ROW_PADDING)/QK8_1_MMQ; ib += block_size) {
++                            int * b = (int *) ((block_q8_1_mmq *) convert.data + int64_t(ib)*nrows + row);
++#pragma unroll
++                            for (int j = 0; j < sizeof(block_q8_1_mmq)/sizeof(int); ++j) {
++                                b[j] = 0;
++                            }
++                        }
++                    } else {
++                        // zero padding blocks, as quantize_q8_1 writes them
++                        for (int ib = ncols/QK8_1 + tid; ib < GGML_PAD(ncols, MATRIX_ROW_PADDING)/QK8_1; ib += block_size) {
++                            block_q8_1 * b = q8c + ib;
+ #pragma unroll
+-                        for (int j = 0; j < QK8_1/4; ++j) {
+-                            ((int *) b->qs)[j] = 0;
++                            for (int j = 0; j < QK8_1/4; ++j) {
++                                ((int *) b->qs)[j] = 0;
++                            }
++                            b->ds = make_half2(0.0f, 0.0f);
+                         }
+-                        b->ds = make_half2(0.0f, 0.0f);
+                     }
+                 }
+             } else {
+@@ -683,7 +720,7 @@ static void rms_norm_f32_cuda(
+ }
+ 
+ // with convert.data set: launches only if the q8_1 rows can be written too, returns whether it launched
+-template <typename T>
++template <typename T_convert = block_q8_1, typename T>
+ static bool rms_norm_mul_f32_cuda(const ggml_tensor * x_t,
+                                   const ggml_tensor * mul_t,
+                                   const ggml_tensor * add_t,
+@@ -711,7 +748,7 @@ static bool rms_norm_mul_f32_cuda(const ggml_tensor * x_t,
+                                   const uint32_t add_nsamples,
+                                   const float    eps,
+                                   cudaStream_t   stream,
+-                                  const rms_norm_convert_dst<block_q8_1> & convert = {}) {
++                                  const rms_norm_convert_dst<T_convert> & convert = {}) {
+     const dim3 blocks_num(nrows, MIN(nchannels, UINT16_MAX), MIN(nsamples, UINT16_MAX));
+     if (mul_t == nullptr) {
+         GGML_ASSERT(convert.data == nullptr);
+@@ -726,7 +763,7 @@ static bool rms_norm_mul_f32_cuda(const ggml_tensor * x_t,
+ 
+     if (convert.data != nullptr) {
+         GGML_ASSERT(add_t == nullptr);
+-        return rms_norm_f32_dispatch</*do_multiply*/true, /*do_add*/false, /*do_scale*/false, float, block_q8_1>(
++        return rms_norm_f32_dispatch</*do_multiply*/true, /*do_add*/false, /*do_scale*/false, float, T_convert>(
+             blocks_num, x_t, dst, ncols, nchannels, nsamples, stride_row, stride_channel, stride_sample, eps,
+             mul_t, mul_stride_row, mul_stride_channel, mul_stride_sample,
+             mul_ncols_packed, mul_nrows_packed, mul_nchannels_packed, mul_nsamples_packed,
+@@ -1025,20 +1062,31 @@ void ggml_cuda_op_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tensor *
+         convert.stride_row     = GGML_PAD(ne00, MATRIX_ROW_PADDING)/QK8_1;
+         convert.stride_channel = convert.stride_row*ne01;
+         convert.stride_sample  = convert.stride_channel*ne02;
++        convert.mmq_layout = ggml_get_op_params_i32(scratch, GGML_CUDA_CONVERT_PARAM_FORMAT) - 1;
+ 
+         if (nrows*convert.stride_row*(int64_t) sizeof(block_q8_1) <= (int64_t) ggml_nbytes(scratch) &&
+                 ggml_is_contiguous(mul_tensor) && ggml_are_same_shape(mul_tensor, rms_norm_src)) {
+             bool written = false;
+-            rms_norm_launch_typed(mul_tensor, [&](auto * dst_d) {
+-                written = rms_norm_mul_f32_cuda(rms_norm_src, mul_src, nullptr, dst_d,
+-                                      ne00, ne01, ne02, ne03,
+-                                      /*s00*/ s01, s02, s03,
+-                                      /*mul_s00*/ mul_s01, mul_s02, mul_s03,
+-                                      mul_ncols, mul_nrows, mul_nchannels, mul_nsamples,
+-                                      /*add_s00*/ 0, 0, 0,
+-                                      0, 0, 0, 0,
+-                                      eps, stream, convert);
+-            });
++            auto launch_convert = [&](const auto & convert_dst) {
++                rms_norm_launch_typed(mul_tensor, [&](auto * dst_d) {
++                    written = rms_norm_mul_f32_cuda(rms_norm_src, mul_src, nullptr, dst_d,
++                                          ne00, ne01, ne02, ne03,
++                                          /*s00*/ s01, s02, s03,
++                                          /*mul_s00*/ mul_s01, mul_s02, mul_s03,
++                                          mul_ncols, mul_nrows, mul_nchannels, mul_nsamples,
++                                          /*add_s00*/ 0, 0, 0,
++                                          0, 0, 0, 0,
++                                          eps, stream, convert_dst);
++                });
++            };
++            if (convert.mmq_layout >= 0) {
++                rms_norm_convert_dst<block_q8_1_mmq> mmq_convert;
++                mmq_convert.data = (block_q8_1_mmq *) scratch->data;
++                mmq_convert.mmq_layout = convert.mmq_layout;
++                launch_convert(mmq_convert);
++            } else {
++                launch_convert(convert);
++            }
+             if (written) {
+                 ctx.convert_scratch_set(scratch, nrows, GGML_TYPE_Q8_1);
+                 return;
+diff --git a/ggml/src/ggml-cuda/quantize.cu b/ggml/src/ggml-cuda/quantize.cu
+index ab83687..d7304aa 100644
+--- a/ggml/src/ggml-cuda/quantize.cu
++++ b/ggml/src/ggml-cuda/quantize.cu
+@@ -13,7 +13,7 @@
+ struct alignas(4) mmq_i8x4 { int8_t x, y, z, w; };
+ static_assert(sizeof(mmq_i8x4) == 4);
+ 
+-static mmq_q8_1_ds_layout mmq_get_q8_1_ds_layout(const ggml_type type_x) {
++mmq_q8_1_ds_layout mmq_get_q8_1_ds_layout(const ggml_type type_x) {
+     switch (type_x) {
+         case GGML_TYPE_Q1_0:
+         case GGML_TYPE_Q2_0:
+diff --git a/ggml/src/ggml-cuda/quantize.cuh b/ggml/src/ggml-cuda/quantize.cuh
+index c273ad8..e0fba29 100644
+--- a/ggml/src/ggml-cuda/quantize.cuh
++++ b/ggml/src/ggml-cuda/quantize.cuh
+@@ -11,6 +11,8 @@
+ static_assert(MATRIX_ROW_PADDING %    CUDA_QUANTIZE_BLOCK_SIZE      == 0, "Risk of out-of-bounds access.");
+ static_assert(MATRIX_ROW_PADDING % (4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ) == 0, "Risk of out-of-bounds access.");
+ 
++mmq_q8_1_ds_layout mmq_get_q8_1_ds_layout(ggml_type type_x);
++
+ // x holds the src1 values, type_src1 is GGML_TYPE_F32 or GGML_TYPE_BF16
+ 
+ void quantize_row_q8_1_cuda(

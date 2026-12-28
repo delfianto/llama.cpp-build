@@ -6,8 +6,8 @@ pkgname=(
     ggml-vulkan-git
     llama.cpp-git
 )
-pkgver=1798349421.a730967
-pkgrel=5
+pkgver=1798461217.126f6a9
+pkgrel=1
 pkgdesc='Patched llama.cpp HEAD split packages for Ryzen 9950X, RTX 3000+ CUDA (SM 86/89/120+) and Vulkan'
 arch=(x86_64)
 url='https://github.com/ggml-org/llama.cpp'
@@ -17,49 +17,120 @@ makedepends=(cmake git ninja cuda nccl openssl vulkan-headers)
 # The profile controls optimization and LTO, regardless of makepkg.conf defaults.
 options=(!buildflags !lto !debug)
 
-# Keep this order in sync with the patch series documented in patch/README.md.
+# Keep this order in sync with the patch series documented in arch/patches/README.md.
+# Local patches live in arch/patches/ (no symlinks); makepkg only supports flat local
+# filenames in source=(), so prepare() verifies _patch_sums and applies them from $startdir/patches/.
 _patches=(
-    flashalign.patch
-    mtp-reset.patch
-    gemma-tool-json.patch
-    dflash-vision.patch
-    multimodal-prompt-cache.patch
-    json-schema-grammar.patch
-    swa-cache-rollback.patch
-    swa-slot-restore.patch
-    ngram-cache-bounds.patch
-    recurrent-checkpoints.patch
+    feat-flashalign-91ac473.patch
+    fix-34213-mtp-reset.patch
+    fix-34228-gemma-tool-json.patch
+    fix-34319-dflash-vision.patch
+    fix-31621-multimodal-prompt-cache.patch
+    fix-34123-json-schema-grammar.patch
+    fix-31483-swa-cache-rollback.patch
+    fix-34469-swa-slot-restore.patch
+    fix-31161-ngram-cache-bounds.patch
+    fix-25592-recurrent-checkpoints.patch
+    model-32766-dory2.patch
+    model-32766-dory2-vulkan.patch
+    model-29823-ouro.patch
+    model-35686-minicpmo5-5.patch
+    model-34289-deepseek-vl2-tiny.patch
+    model-36004-olmicro.patch
+    model-32200-raon1-nano.patch
+    model-32588-sensenova-loop.patch
+    model-33298-bailingmoe2-loop.patch
+    model-33432-olala.patch
+    perf-35868-fa-vec-quant.patch
+    perf-34310-moe-mmq-pipe.patch
+    perf-34808-gdn-rms-gate.patch
+    perf-34075-qsa-q4-decode.patch
+    perf-33767-mtp-no-pp.patch
+    perf-34444-async-upload.patch
+    perf-33331-avx512-iq2-iq3.patch
+    perf-30036-avx512-q8-q4.patch
+    perf-35985-avx512-fp4.patch
+    perf-35550-cpu-fa-tiled.patch
+    perf-34493-ada-fa-thresh.patch
+    perf-34926-set-rows-q8.patch
+    perf-35948-fa-d512-pipe.patch
+    perf-35006-rms-q8-mmq.patch
+    perf-29397-avx512-q4k.patch
+    perf-34607-fa-vec-mask.patch
+    perf-34724-mmvf-small-k.patch
+    perf-31802-fa-mma-fused.patch
+    feat-qwen4-loop-mtp.patch
+)
+_patch_sums=(
+    '428a32e8e833da24d217f3f60a3daff395d543ef98d15226a573fe4d24685dda'
+    '455b6a5715095ebf58866b0a325c9722b59cc1fcfd531d4147d87440b60148a5'
+    'ef70301f615dfa9eecd3672dcf4b8d00075283f8760741027286c3f7cdb335d0'
+    'e604657d48e648d88adbce7790e62393678561741e7379326330115e1e403da4'
+    '7ae4ca719e6457b59f4f858bed3a6fe0557eb8a8e7eaba37da454cd86f301a6b'
+    '4ae388ae1464f11e3aa14770da3fcbe6ab1c6fb4344c164239c0c4b4f3e6b881'
+    '37b20d0cbdf198eecc714b8a1a6aedb9041d781fc97a1328b7db854ada5380e5'
+    '8ed852453a4b7d3531f157522e85a036c28cf12430dd2a673eaf8d425ca7588a'
+    '3b39c498f81b043151bdcbbeed3bee949877d4560e83f3df44e580b595ef6533'
+    '8f02e71d538fd9f29dd9c13ee33bb71d08cb5a399a9d1ce00acf7e69fcb33a8c'
+    '288f3c47293d87807fdc1cbf15dfcb9812a2089bc6ede76e03a3fd5d5b7fb59e'
+    'ec6cbef39079d62950c65e0e3a0c2d6e0e8a81b61112855c5ba994b351985e35'
+    '98314b1fffbad0bb293365364b690d4c2794215bb934777066916d5ee507a6b8'
+    '8169f4ae73f67ce0d0354ec9ac7e739258fd401d228eecd44a559734ff75072b'
+    'd230c5391aaa283e22799e505eca639040bfade23c3f97bd3b2822621d456ec6'
+    '80e3a9097d7c4471cfc93952a4d86e2ff204eb5ece87193f0e4cb0019b9fda04'
+    '96352aac42836324eae2d97a56d4a43427eafe802323e01eadd938eaf5f979ca'
+    'd1e4dc585ef007459e09b9a0c2be42bdccf0ae2bc97963af8633f688001ba3c6'
+    'c3170a896c5f2e4bb9f0b527175d39a9b02dae1c47e65657d86f9f5eb12b9d35'
+    '514c20ce75acc2b3d634b6c6f7ee5427439189603738e9e26f3525a6882fc429'
+    'fde9c8ad8305afaf612b4a9fcb27c745fb87879b8ff595a37d06e353c4b1bad6'
+    '914b19c4ac76a5be8b531dc6f854152a7b2b760a15b3d558f9e2ddd7f39940c9'
+    '4a36c74360b4037291f260ad9b884548ea6cf4a5dbbc931c2ed7082f4f123ce4'
+    '585afa498645b7239465720d02987bcc16cfc654972fdfeceb8579439614361b'
+    'aa394edea6b165faa3ebdb5159bf07966526a2bc4ddc9f2a4e90ffc00a75dd10'
+    'c6c20c42dc2f8792c824a94d3ed6e75770448e496687cf1a4e90e4392b4392a8'
+    'f70ca312441af26324277ac958fd862c76896d43e5bc456da8b48bb8d26c0eb3'
+    '7253ae403e74460619aaefbc680e5866f7002a66185e43ff4e13968201c769eb'
+    'edac1772cb8e4350a98c6a32f542d8e608c77b325d1c60feeb43a8e44bd1a967'
+    'c3b8c070f685f1870a7d1284634782cb237bd4854662f5e0a5ddc85f3a7e8b3f'
+    '8fb0ed82efbb7242e5181e643a0c6eaf981cfd1589dc0fffd3afca2e040afa98'
+    '7030e3f12c13b5e96188be134cdd875c03b67b963fbcf82980847351ed2723a3'
+    '69947288d610b9101eb8e506c0f472b76a66ee17f34b6b48ab62b597a188d32b'
+    '86f5eb8efa41ac9515f6466e4bb226eaa2355e8c6bba5725c830a46642093c80'
+    '56671c3ca11722f336099d401ad888cbb3d6eb6fd8cd39a7d6bcb94a58c435e8'
+    '43092564140b888e065344ce6b8f4865899a95cb41fd573874dc9a1bef9f40c8'
+    'edeaa03825aa301d3043bba03068565a6446f7696e3444a214c69ea1cd4e5c5a'
+    'affbce3ce724d2601dfc36f10941337276401b2a5b4290e68966ad582ba71dbd'
+    'c9020d9ead8a621e0f8205723a2ad536d3f283c18e10b8012cd452f4acda0a2d'
 )
 _flashalign_source='https://raw.githubusercontent.com/Aevonix/FlashAlign/91ac473433d51372ccb44b5cbedfba8a5c511487/engines/llamacpp'
 source=('llama.cpp-git::git+https://github.com/ggml-org/llama.cpp.git#branch=master'
         build-config.sh llama.cpp.conf llama.cpp.service
-        "${_patches[@]}"
         "flashalign-LICENSE::${_flashalign_source}/LICENSE"
         "flashalign-NOTICE.md::${_flashalign_source}/NOTICE.md")
 sha256sums=('SKIP'
             'e895296079f429f75852dc8802759644112d6d6b4c1379733ebb25684ac9a53a'
             '53fa70cfe40cb8a3ca432590e4f76561df0f129a31b121c9b4b34af0da7c4d87'
             '0377d08a07bda056785981d3352ccd2dbc0387c4836f91fb73e6b790d836620d'
-            '428a32e8e833da24d217f3f60a3daff395d543ef98d15226a573fe4d24685dda'
-            '455b6a5715095ebf58866b0a325c9722b59cc1fcfd531d4147d87440b60148a5'
-            'ef70301f615dfa9eecd3672dcf4b8d00075283f8760741027286c3f7cdb335d0'
-            'e604657d48e648d88adbce7790e62393678561741e7379326330115e1e403da4'
-            '7ae4ca719e6457b59f4f858bed3a6fe0557eb8a8e7eaba37da454cd86f301a6b'
-            '4ae388ae1464f11e3aa14770da3fcbe6ab1c6fb4344c164239c0c4b4f3e6b881'
-            '37b20d0cbdf198eecc714b8a1a6aedb9041d781fc97a1328b7db854ada5380e5'
-            '8ed852453a4b7d3531f157522e85a036c28cf12430dd2a673eaf8d425ca7588a'
-            '3b39c498f81b043151bdcbbeed3bee949877d4560e83f3df44e580b595ef6533'
-            '8f02e71d538fd9f29dd9c13ee33bb71d08cb5a399a9d1ce00acf7e69fcb33a8c'
             '0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0'
             'c8a365bb3b0f9da0a3269abbe62f924a23628a11409e2b6f8d0aee006f5d7a7a')
 
 prepare() {
     cd "$srcdir/llama.cpp-git"
-    local patch
-    for patch in "${_patches[@]}"; do
-        printf 'Applying %s\n' "$patch"
+    if (( ${#_patches[@]} != ${#_patch_sums[@]} )); then
+        printf 'ERROR: _patches (%d) and _patch_sums (%d) length mismatch
+' "${#_patches[@]}" "${#_patch_sums[@]}" >&2
+        return 1
+    fi
+    local i patch sum
+    for i in "${!_patches[@]}"; do
+        patch=${_patches[$i]}
+        sum=${_patch_sums[$i]}
+        printf '%s  %s
+' "$sum" "$startdir/patches/$patch" | sha256sum -c --quiet - || return 1
+        printf 'Applying %s
+' "$patch"
         # Track added files so makepkg's next checkout resets the whole series.
-        git apply --index "$srcdir/$patch" || return 1
+        git apply --index "$startdir/patches/$patch" || return 1
     done
 }
 
@@ -117,7 +188,7 @@ package_ggml-vulkan-git() {
 
 package_llama.cpp-git() {
     pkgdesc='Patched llama.cpp HEAD for Ryzen 9950X, including multimodal tools'
-    license=(MIT AGPL-3.0-only)
+    license=(MIT AGPL-3.0-only Apache-2.0)
     depends=(ggml-git gcc-libs glibc openssl)
     optdepends=(
         'ggml-cuda-git: RTX 3000+ CUDA GPU backend'
