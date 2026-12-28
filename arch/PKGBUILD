@@ -7,7 +7,7 @@ pkgname=(
     llama.cpp-git
 )
 pkgver=1798349421.a730967
-pkgrel=3
+pkgrel=4
 pkgdesc='Patched llama.cpp HEAD split packages for Ryzen 9950X, RTX 3000+ CUDA (SM 86/89/120+) and Vulkan'
 arch=(x86_64)
 url='https://github.com/ggml-org/llama.cpp'
@@ -40,7 +40,7 @@ sha256sums=('SKIP'
             'e895296079f429f75852dc8802759644112d6d6b4c1379733ebb25684ac9a53a'
             '53fa70cfe40cb8a3ca432590e4f76561df0f129a31b121c9b4b34af0da7c4d87'
             '0377d08a07bda056785981d3352ccd2dbc0387c4836f91fb73e6b790d836620d'
-            '6632daf8581987bc6d7cb83da9659cc35807779cecaadb1a732d135857637a06'
+            'bb57ac75ec2212d2f280798c9f7601cb138ee67f6d6af3c09ed36b207ab7c9ea'
             '455b6a5715095ebf58866b0a325c9722b59cc1fcfd531d4147d87440b60148a5'
             'ef70301f615dfa9eecd3672dcf4b8d00075283f8760741027286c3f7cdb335d0'
             'e604657d48e648d88adbce7790e62393678561741e7379326330115e1e403da4'

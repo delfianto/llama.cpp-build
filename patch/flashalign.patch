@@ -7,9 +7,9 @@ The FlashAlign patch is AGPL-3.0-only, copyright 2026 Aevonix Inc
 and the respective contributors. Upstream llama.cpp context is MIT.
 See the source directory above for LICENSE, LICENSE.llama.cpp and NOTICE.md.
 
-Local CalicoAlign extensions: dense llama/muse-glimmer, MoE qwen35moe/qwen4exp,
-shared-expert ffn_down_shexp, qwen4exp ple_value and combined routed-expert
-ffn_down_exps output sites (now also Gemma 4 MoE).
+Local CalicoAlign extensions: dense llama/muse-glimmer/nanbeige/lfm3,
+Gemma 4 / MiniCPM5 / GPT-OSS / Qwen MoE combined routed-expert output sites,
+LFM3 shortconv output sites, and Nemotron-H MoE/DeepSeek2 output sites.
 
 diff --git a/common/flashalign-ownership.h b/common/flashalign-ownership.h
 new file mode 100644
@@ -69,7 +69,7 @@ index c91ab11..f7904ea 100644
          result.n_gpu_layers          = params_spec.n_gpu_layers;
          result.tensor_buft_overrides = params_spec.tensor_buft_overrides;
 diff --git a/src/llama-adapter.cpp b/src/llama-adapter.cpp
-index 34651d6..b12dc1d 100644
+index 34651d6..02f4b8e 100644
 --- a/src/llama-adapter.cpp
 +++ b/src/llama-adapter.cpp
 @@ -1,10 +1,12 @@
@@ -85,7 +85,7 @@ index 34651d6..b12dc1d 100644
  #include <cassert>
  #include <cerrno>
  #include <cstring>
-@@ -148,6 +150,78 @@ llama_adapter_lora_weight * llama_adapter_lora::get_weight(ggml_tensor * w) {
+@@ -148,6 +150,105 @@ llama_adapter_lora_weight * llama_adapter_lora::get_weight(ggml_tensor * w) {
      return nullptr;
  }
  
@@ -96,9 +96,16 @@ index 34651d6..b12dc1d 100644
 +
 +static bool flashalign_arch_supported(llm_arch arch) {
 +    switch (arch) {
++        case LLM_ARCH_DEEPSEEK2:
 +        case LLM_ARCH_GEMMA4:
++        case LLM_ARCH_LFM2MOE:
++        case LLM_ARCH_LFM3:
 +        case LLM_ARCH_LLAMA:
++        case LLM_ARCH_MINICPM5_MOE:
 +        case LLM_ARCH_MUSE_GLIMMER:
++        case LLM_ARCH_NANBEIGE:
++        case LLM_ARCH_NEMOTRON_H_MOE:
++        case LLM_ARCH_OPENAI_MOE:
 +        case LLM_ARCH_QWEN35:
 +        case LLM_ARCH_QWEN35MOE:
 +        case LLM_ARCH_QWEN4EXP:
@@ -110,9 +117,16 @@ index 34651d6..b12dc1d 100644
 +
 +static bool flashalign_arch_requires_strengths(llm_arch arch) {
 +    switch (arch) {
++        case LLM_ARCH_DEEPSEEK2:
 +        case LLM_ARCH_GEMMA4:
++        case LLM_ARCH_LFM2MOE:
++        case LLM_ARCH_LFM3:
 +        case LLM_ARCH_LLAMA:
++        case LLM_ARCH_MINICPM5_MOE:
 +        case LLM_ARCH_MUSE_GLIMMER:
++        case LLM_ARCH_NANBEIGE:
++        case LLM_ARCH_NEMOTRON_H_MOE:
++        case LLM_ARCH_OPENAI_MOE:
 +        case LLM_ARCH_QWEN35MOE:
 +        case LLM_ARCH_QWEN4EXP:
 +            return true;
@@ -138,6 +152,10 @@ index 34651d6..b12dc1d 100644
 +            break;
 +    }
 +    switch (arch) {
++        case LLM_ARCH_DEEPSEEK2:
++        case LLM_ARCH_MINICPM5_MOE:
++        case LLM_ARCH_NEMOTRON_H_MOE:
++        case LLM_ARCH_OPENAI_MOE:
 +        case LLM_ARCH_QWEN35MOE:
 +        case LLM_ARCH_QWEN4EXP:
 +            if (flashalign_name_ends_with(name, ".ffn_down_shexp.weight") ||
@@ -150,6 +168,12 @@ index 34651d6..b12dc1d 100644
 +                return true;
 +            }
 +            break;
++        case LLM_ARCH_LFM2MOE:
++        case LLM_ARCH_LFM3:
++            if (flashalign_name_ends_with(name, ".shortconv.out_proj.weight")) {
++                return true;
++            }
++            break;
 +        default:
 +            break;
 +    }
@@ -157,14 +181,17 @@ index 34651d6..b12dc1d 100644
 +}
 +
 +static bool flashalign_site_allows_3d(llm_arch arch, const std::string & name) {
-+    return (arch == LLM_ARCH_GEMMA4 || arch == LLM_ARCH_QWEN35MOE || arch == LLM_ARCH_QWEN4EXP) &&
++    return (arch == LLM_ARCH_DEEPSEEK2 || arch == LLM_ARCH_GEMMA4 ||
++            arch == LLM_ARCH_LFM2MOE || arch == LLM_ARCH_MINICPM5_MOE ||
++            arch == LLM_ARCH_NEMOTRON_H_MOE || arch == LLM_ARCH_OPENAI_MOE ||
++            arch == LLM_ARCH_QWEN35MOE || arch == LLM_ARCH_QWEN4EXP) &&
 +           flashalign_name_ends_with(name, ".ffn_down_exps.weight");
 +}
 +
  static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama_adapter_lora & adapter) {
      ggml_context * ctx_init;
      gguf_init_params meta_gguf_params = {
-@@ -214,11 +288,38 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -214,11 +315,38 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
          }
  
          auto adapter_type = get_kv_str(llm_kv(LLM_KV_ADAPTER_TYPE));
@@ -205,7 +232,7 @@ index 34651d6..b12dc1d 100644
  
          // parse alora invocation sequence vector
          const auto & key = llm_kv(LLM_KV_ADAPTER_ALORA_INVOCATION_TOKENS);
-@@ -288,6 +389,9 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -288,6 +416,9 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
                  ab_map[name].b = cur;
              }
          } else if (str_endswith(name, "_norm.weight")) {
@@ -215,7 +242,7 @@ index 34651d6..b12dc1d 100644
              // TODO: add support for norm vector
              // for now, we don't really care because most adapters still work fine without it
              continue;
-@@ -296,6 +400,10 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -296,6 +427,10 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
          }
      }
  
@@ -226,7 +253,7 @@ index 34651d6..b12dc1d 100644
      // get extra buffer types of the CPU
      // TODO: a more general solution for non-CPU extra buft should be implemented in the future
      //       ref: https://github.com/ggml-org/llama.cpp/pull/12593#pullrequestreview-2718659948
-@@ -361,7 +469,30 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -361,7 +496,30 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
  
          ggml_context * dev_ctx = ctx_for_buft(buft);
          // validate tensor shape
@@ -258,7 +285,7 @@ index 34651d6..b12dc1d 100644
              // expect B to be non-transposed, A and B are flipped; see llm_build_inp_embd()
              if (model_tensor->ne[0] != w.b->ne[1] || model_tensor->ne[1] != w.a->ne[1]) {
                  throw std::runtime_error("tensor '" + name + "' has incorrect shape (hint: maybe wrong base model?)");
-@@ -385,6 +516,7 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -385,6 +543,7 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
          ggml_set_name(tensor_a, w.a->name);
          ggml_set_name(tensor_b, w.b->name);
          adapter.ab_map[name] = llama_adapter_lora_weight(tensor_a, tensor_b);
@@ -266,7 +293,7 @@ index 34651d6..b12dc1d 100644
      }
  
      // allocate tensors / buffers and zero
-@@ -422,6 +554,28 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -422,6 +581,28 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
              auto dev  = it.second;
              set_tensor(orig.a, dev.a);
              set_tensor(orig.b, dev.b);
@@ -295,7 +322,7 @@ index 34651d6..b12dc1d 100644
          }
      }
  
-@@ -529,3 +683,11 @@ const llama_token * llama_adapter_get_alora_invocation_tokens(const llama_adapte
+@@ -529,3 +710,11 @@ const llama_token * llama_adapter_get_alora_invocation_tokens(const llama_adapte
      GGML_ASSERT(adapter);
      return adapter->alora_invocation_tokens.data();
  }
@@ -458,6 +485,18 @@ index dd7b20a..b4f9787 100644
      // do mat_mul_id, while optionally apply lora and the weight scale
      // if slots is set, the experts are selected by slots instead of ids, from the MoE cache of layer il if cached (see llama_moe_cache::build_lookup)
      ggml_tensor * build_lora_mm_id(
+diff --git a/src/models/deepseek2.cpp b/src/models/deepseek2.cpp
+index dff61a9..a88997c 100644
+--- a/src/models/deepseek2.cpp
++++ b/src/models/deepseek2.cpp
+@@ -657,6 +657,7 @@ llama_model_deepseek2::graph::graph(const llm_graph_params & params) :
+                 il,
+                 nullptr,
+                 model.layers[il].ffn_gate_up_exps);
++            moe_out = build_flashalign_output(model.layers[il].ffn_down_exps, moe_out);
+             cb(moe_out, "ffn_moe_out", il);
+ 
+             // FFN shared expert
 diff --git a/src/models/gemma4.cpp b/src/models/gemma4.cpp
 index b63df65..a909cb7 100644
 --- a/src/models/gemma4.cpp
@@ -470,6 +509,61 @@ index b63df65..a909cb7 100644
              cur_moe = build_norm(cur_moe,
                      model.layers[il].ffn_post_norm_2, nullptr,
                      LLM_NORM_RMS, il);
+diff --git a/src/models/lfm-base.cpp b/src/models/lfm-base.cpp
+index 03bf1c0..f431809 100644
+--- a/src/models/lfm-base.cpp
++++ b/src/models/lfm-base.cpp
+@@ -106,7 +106,7 @@ ggml_tensor * llm_build_lfm_base::build_lfm_dense_ffn(ggml_tensor * cur,
+ 
+ ggml_tensor * llm_build_lfm_base::build_lfm_moe_ffn(ggml_tensor * cur,
+                                                     int il) {
+-    return build_moe_ffn(cur,
++    ggml_tensor * moe_out = build_moe_ffn(cur,
+             model.layers[il].ffn_gate_inp,
+             model.layers[il].ffn_up_exps,
+             model.layers[il].ffn_gate_exps,
+@@ -117,4 +117,5 @@ ggml_tensor * llm_build_lfm_base::build_lfm_moe_ffn(ggml_tensor * cur,
+             hparams.expert_weights_scale,
+             static_cast<llama_expert_gating_func_type>(hparams.expert_gating_func),
+             il);
++    return build_flashalign_output(model.layers[il].ffn_down_exps, moe_out);
+ }
+diff --git a/src/models/minicpm5-moe.cpp b/src/models/minicpm5-moe.cpp
+index cf0ceba..8d9ba3a 100644
+--- a/src/models/minicpm5-moe.cpp
++++ b/src/models/minicpm5-moe.cpp
+@@ -169,6 +169,7 @@ llama_model_minicpm5_moe::graph::graph(const llm_graph_params & params) : llm_gr
+                     hparams.expert_weights_scale,
+                     (llama_expert_gating_func_type) hparams.expert_gating_func,
+                     il);
++            moe_out = build_flashalign_output(model.layers[il].ffn_down_exps, moe_out);
+             cb(moe_out, "ffn_moe_out", il);
+ 
+             // shared expert
+diff --git a/src/models/nemotron-h.cpp b/src/models/nemotron-h.cpp
+index 7c040f7..1b2d993 100644
+--- a/src/models/nemotron-h.cpp
++++ b/src/models/nemotron-h.cpp
+@@ -327,6 +327,7 @@ ggml_tensor * llama_model_nemotron_h::graph::build_ffn_layer(ggml_tensor * cur,
+                     LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID,
+                     il,
+                     router_logits);
++        moe_out = build_flashalign_output(model.layers[il].ffn_down_exps, moe_out);
+         cb(moe_out, "ffn_moe_out", il);
+ 
+         if (model.layers[il].ffn_latent_up) {
+diff --git a/src/models/openai-moe.cpp b/src/models/openai-moe.cpp
+index 3a1b3c9..0271299 100644
+--- a/src/models/openai-moe.cpp
++++ b/src/models/openai-moe.cpp
+@@ -128,6 +128,7 @@ llama_model_openai_moe::graph::graph(const llm_graph_params & params) : llm_grap
+                 hparams.expert_weights_scale,
+                 LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX_WEIGHT,
+                 il);
++        cur = build_flashalign_output(model.layers[il].ffn_down_exps, cur);
+         cb(cur, "ffn_moe_out", il);
+ 
+         cur = ggml_add(ctx0, cur, ffn_inp);
 diff --git a/src/models/qwen35moe.cpp b/src/models/qwen35moe.cpp
 index 2a20b56..38dcc53 100644
 --- a/src/models/qwen35moe.cpp
