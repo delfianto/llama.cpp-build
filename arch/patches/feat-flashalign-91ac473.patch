@@ -69,7 +69,7 @@ index c91ab11..f7904ea 100644
          result.n_gpu_layers          = params_spec.n_gpu_layers;
          result.tensor_buft_overrides = params_spec.tensor_buft_overrides;
 diff --git a/src/llama-adapter.cpp b/src/llama-adapter.cpp
-index 34651d6..120ba87 100644
+index 34651d6..189271f 100644
 --- a/src/llama-adapter.cpp
 +++ b/src/llama-adapter.cpp
 @@ -1,10 +1,12 @@
@@ -85,7 +85,7 @@ index 34651d6..120ba87 100644
  #include <cassert>
  #include <cerrno>
  #include <cstring>
-@@ -148,6 +150,106 @@ llama_adapter_lora_weight * llama_adapter_lora::get_weight(ggml_tensor * w) {
+@@ -148,6 +150,118 @@ llama_adapter_lora_weight * llama_adapter_lora::get_weight(ggml_tensor * w) {
      return nullptr;
  }
  
@@ -97,6 +97,7 @@ index 34651d6..120ba87 100644
 +static bool flashalign_arch_supported(llm_arch arch) {
 +    switch (arch) {
 +        case LLM_ARCH_DEEPSEEK2:
++        case LLM_ARCH_DORY2:
 +        case LLM_ARCH_GEMMA4:
 +        case LLM_ARCH_LFM2MOE:
 +        case LLM_ARCH_LFM3:
@@ -106,6 +107,8 @@ index 34651d6..120ba87 100644
 +        case LLM_ARCH_NANBEIGE:
 +        case LLM_ARCH_NEMOTRON_H_MOE:
 +        case LLM_ARCH_OPENAI_MOE:
++        case LLM_ARCH_RAON1_NANO:
++        case LLM_ARCH_SENSENOVA_LOOP:
 +        case LLM_ARCH_QWEN35:
 +        case LLM_ARCH_QWEN35MOE:
 +        case LLM_ARCH_QWEN4EXP:
@@ -118,6 +121,7 @@ index 34651d6..120ba87 100644
 +static bool flashalign_arch_requires_strengths(llm_arch arch) {
 +    switch (arch) {
 +        case LLM_ARCH_DEEPSEEK2:
++        case LLM_ARCH_DORY2:
 +        case LLM_ARCH_GEMMA4:
 +        case LLM_ARCH_LFM2MOE:
 +        case LLM_ARCH_LFM3:
@@ -127,6 +131,8 @@ index 34651d6..120ba87 100644
 +        case LLM_ARCH_NANBEIGE:
 +        case LLM_ARCH_NEMOTRON_H_MOE:
 +        case LLM_ARCH_OPENAI_MOE:
++        case LLM_ARCH_RAON1_NANO:
++        case LLM_ARCH_SENSENOVA_LOOP:
 +        case LLM_ARCH_QWEN35MOE:
 +        case LLM_ARCH_QWEN4EXP:
 +            return true;
@@ -145,7 +151,13 @@ index 34651d6..120ba87 100644
 +        case LLM_ARCH_QWEN35MOE:
 +        case LLM_ARCH_QWEN4EXP:
 +        case LLM_ARCH_NEMOTRON_H_MOE:
++        case LLM_ARCH_SENSENOVA_LOOP:
 +            if (is_token_embd || flashalign_name_ends_with(name, ".ssm_out.weight")) {
++                return true;
++            }
++            break;
++        case LLM_ARCH_DORY2:
++            if (flashalign_name_ends_with(name, ".ssm_out.weight")) {
 +                return true;
 +            }
 +            break;
@@ -192,7 +204,7 @@ index 34651d6..120ba87 100644
  static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama_adapter_lora & adapter) {
      ggml_context * ctx_init;
      gguf_init_params meta_gguf_params = {
-@@ -214,11 +316,38 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -214,11 +328,38 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
          }
  
          auto adapter_type = get_kv_str(llm_kv(LLM_KV_ADAPTER_TYPE));
@@ -233,7 +245,7 @@ index 34651d6..120ba87 100644
  
          // parse alora invocation sequence vector
          const auto & key = llm_kv(LLM_KV_ADAPTER_ALORA_INVOCATION_TOKENS);
-@@ -288,6 +417,9 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -288,6 +429,9 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
                  ab_map[name].b = cur;
              }
          } else if (str_endswith(name, "_norm.weight")) {
@@ -243,7 +255,7 @@ index 34651d6..120ba87 100644
              // TODO: add support for norm vector
              // for now, we don't really care because most adapters still work fine without it
              continue;
-@@ -296,6 +428,10 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -296,6 +440,10 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
          }
      }
  
@@ -254,7 +266,7 @@ index 34651d6..120ba87 100644
      // get extra buffer types of the CPU
      // TODO: a more general solution for non-CPU extra buft should be implemented in the future
      //       ref: https://github.com/ggml-org/llama.cpp/pull/12593#pullrequestreview-2718659948
-@@ -361,7 +497,30 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -361,7 +509,30 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
  
          ggml_context * dev_ctx = ctx_for_buft(buft);
          // validate tensor shape
@@ -286,7 +298,7 @@ index 34651d6..120ba87 100644
              // expect B to be non-transposed, A and B are flipped; see llm_build_inp_embd()
              if (model_tensor->ne[0] != w.b->ne[1] || model_tensor->ne[1] != w.a->ne[1]) {
                  throw std::runtime_error("tensor '" + name + "' has incorrect shape (hint: maybe wrong base model?)");
-@@ -385,6 +544,7 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -385,6 +556,7 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
          ggml_set_name(tensor_a, w.a->name);
          ggml_set_name(tensor_b, w.b->name);
          adapter.ab_map[name] = llama_adapter_lora_weight(tensor_a, tensor_b);
@@ -294,7 +306,7 @@ index 34651d6..120ba87 100644
      }
  
      // allocate tensors / buffers and zero
-@@ -422,6 +582,28 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
+@@ -422,6 +594,28 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
              auto dev  = it.second;
              set_tensor(orig.a, dev.a);
              set_tensor(orig.b, dev.b);
@@ -323,7 +335,7 @@ index 34651d6..120ba87 100644
          }
      }
  
-@@ -529,3 +711,11 @@ const llama_token * llama_adapter_get_alora_invocation_tokens(const llama_adapte
+@@ -529,3 +723,11 @@ const llama_token * llama_adapter_get_alora_invocation_tokens(const llama_adapte
      GGML_ASSERT(adapter);
      return adapter->alora_invocation_tokens.data();
  }
@@ -405,10 +417,10 @@ index 3df9d74..2d77515 100644
 +LLAMA_API bool llama_adapter_is_output_projection(const struct llama_adapter_lora * adapter);
 +LLAMA_API uint64_t llama_adapter_cache_generation(const struct llama_adapter_lora * adapter);
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 89c8407..d1e97a5 100644
+index eaaa29f..30e11c5 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -1938,6 +1938,13 @@ ggml_tensor * llm_graph_context::build_lora_mm(
+@@ -1998,6 +1998,13 @@ ggml_tensor * llm_graph_context::build_lora_mm(
          const float adapter_scale = lora.second;
          const float scale = lw->get_scale(lora.first->alpha, adapter_scale);
  
@@ -422,7 +434,7 @@ index 89c8407..d1e97a5 100644
          ggml_tensor * ab_cur = ggml_mul_mat(
                  ctx0, lw->b,
                  ggml_mul_mat(ctx0, lw->a, cur)
-@@ -1950,6 +1957,23 @@ ggml_tensor * llm_graph_context::build_lora_mm(
+@@ -2010,6 +2017,23 @@ ggml_tensor * llm_graph_context::build_lora_mm(
      return res;
  }
  
@@ -446,7 +458,7 @@ index 89c8407..d1e97a5 100644
  llm_graph_amax_src1 llm_graph_context::build_amax_src1_f16(
            ggml_tensor * cur) const {
      llm_graph_amax_src1 result = {
-@@ -2026,6 +2050,11 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
+@@ -2096,6 +2120,11 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
              continue;
          }
  
@@ -458,7 +470,7 @@ index 89c8407..d1e97a5 100644
          const float alpha = lora.first->alpha;
          const float rank  = (float) lw->b->ne[0];
          const float scale = alpha ? lora.second * alpha / rank : lora.second;
-@@ -2956,6 +2985,11 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
+@@ -3046,6 +3075,11 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
              const float adapter_scale = lora.second;
              const float scale = lw->get_scale(lora.first->alpha, adapter_scale);
  
@@ -471,10 +483,10 @@ index 89c8407..d1e97a5 100644
                          ctx0, lw->b, // non-transposed lora_b
                          ggml_get_rows(ctx0, lw->a, ids)
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index dd7b20a..b4f9787 100644
+index bc55502..6d78e39 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
-@@ -1235,6 +1235,11 @@ struct llm_graph_context {
+@@ -1250,6 +1250,11 @@ struct llm_graph_context {
                ggml_tensor * w,
                ggml_tensor * cur) const;
  
@@ -566,10 +578,10 @@ index 3a1b3c9..0271299 100644
  
          cur = ggml_add(ctx0, cur, ffn_inp);
 diff --git a/src/models/qwen35moe.cpp b/src/models/qwen35moe.cpp
-index 2a20b56..38dcc53 100644
+index 1f528ed..c6c6257 100644
 --- a/src/models/qwen35moe.cpp
 +++ b/src/models/qwen35moe.cpp
-@@ -549,6 +549,7 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_ffn(ggml_tensor * cur, c
+@@ -555,6 +555,7 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_ffn(ggml_tensor * cur, c
              hparams.expert_weights_scale,
              LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
              nullptr, model.layers[il].ffn_gate_up_exps);
@@ -577,7 +589,7 @@ index 2a20b56..38dcc53 100644
      cb(moe_out, "ffn_moe_out", il);
  
      // Add shared experts if present - following Qwen3Next reference implementation
-@@ -720,6 +721,7 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
+@@ -728,6 +729,7 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
              hparams.expert_weights_scale,
              LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
              nullptr, layer.ffn_gate_up_exps);
@@ -586,10 +598,10 @@ index 2a20b56..38dcc53 100644
  
      if (layer.ffn_up_shexp != nullptr) {
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 3a653fe..5257684 100644
+index 8471746..badfdce 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -1579,6 +1579,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
+@@ -1624,6 +1624,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
              hparams.expert_weights_scale,
              LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
              nullptr, model.layers[il].ffn_gate_up_exps);
@@ -598,7 +610,7 @@ index 3a653fe..5257684 100644
  
      // shared experts, as in the Qwen3Next reference
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 3c61e1c..5f08907 100644
+index 7173384..eeebe09 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
 @@ -466,3 +466,10 @@ if (TARGET gguf-model-data)
@@ -893,7 +905,7 @@ index 0181946..c5b8299 100644
          !(lora_get_enabled_ids(current).empty() || lora_all_alora(current)) ||
          !lora_all_alora(next));
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 0be126f..a826ff3 100644
+index b565bcd..f1c7367 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -15,9 +15,11 @@
@@ -1129,7 +1141,7 @@ index 0be126f..a826ff3 100644
  
          // if using alora, make sure it's only a single one requested and active
          size_t alora_invocation_start = task.tokens.size();
-@@ -3333,6 +3503,10 @@ private:
+@@ -3334,6 +3504,10 @@ private:
              case SERVER_TASK_TYPE_TTS:
              case SERVER_TASK_TYPE_DECISION:
                  {
@@ -1140,7 +1152,7 @@ index 0be126f..a826ff3 100644
                      if (task.need_sampling() && !decision.can_generate()) {
                          send_error(task, "This model is a decision model without text generation, use /v1/systemone", ERROR_TYPE_NOT_SUPPORTED);
                          break;
-@@ -3545,6 +3719,11 @@ private:
+@@ -3546,6 +3720,11 @@ private:
                  } break;
              case SERVER_TASK_TYPE_SLOT_SAVE:
                  {
@@ -1152,7 +1164,7 @@ index 0be126f..a826ff3 100644
                      const int id_slot = task.slot_action.id_slot;
                      server_slot * slot = get_slot_by_id(id_slot);
                      if (slot == nullptr) {
-@@ -3607,6 +3786,11 @@ private:
+@@ -3608,6 +3787,11 @@ private:
                  } break;
              case SERVER_TASK_TYPE_SLOT_RESTORE:
                  {
@@ -1164,7 +1176,7 @@ index 0be126f..a826ff3 100644
                      const int id_slot = task.slot_action.id_slot;
                      server_slot * slot = get_slot_by_id(id_slot);
                      if (slot == nullptr) {
-@@ -3708,6 +3892,7 @@ private:
+@@ -3709,6 +3893,7 @@ private:
                      res->id = task.id;
                      for (size_t i = 0; i < loras.size(); ++i) {
                          auto & lora = loras[i];
@@ -1172,7 +1184,7 @@ index 0be126f..a826ff3 100644
                          std::string alora_invocation_string = "";
                          const uint64_t n_alora_tokens = llama_adapter_get_alora_n_invocation_tokens(lora.ptr);
                          llama_tokens alora_invocation_tokens;
-@@ -3719,6 +3904,7 @@ private:
+@@ -3720,6 +3905,7 @@ private:
                              }
                          }
                          res->loras.push_back(server_task_result_get_lora::lora{
@@ -1180,7 +1192,7 @@ index 0be126f..a826ff3 100644
                              lora,
                              alora_invocation_string,
                              alora_invocation_tokens,
-@@ -3739,6 +3925,17 @@ private:
+@@ -3740,6 +3926,17 @@ private:
                      res->id = task.id;
                      queue_results.send(std::move(res));
                  } break;
@@ -1198,7 +1210,7 @@ index 0be126f..a826ff3 100644
          }
  
          return true;
-@@ -7108,6 +7305,50 @@ void server_routes::init_routes() {
+@@ -7109,6 +7306,50 @@ void server_routes::init_routes() {
          return res;
      };
  
