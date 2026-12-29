@@ -32,7 +32,7 @@ BUILD_JOBS=8 just pkg
 | `ggml-git` | `libggml.so`, `libggml-base.so`, Zen 5 `libggml-cpu.so`, headers, CMake config |
 | `ggml-cuda-git` | `libggml-cuda.so` (RTX 3000+ CUDA backend) |
 | `ggml-vulkan-git` | `libggml-vulkan.so` (AMD/Intel/NVIDIA Vulkan backend) |
-| `llama.cpp-git` | `llama-server`, CLI/quant/bench/mtmd tools, `libllama`, `libmtmd`, systemd unit |
+| `llama.cpp-git` | `llama-server`, CLI/quant/bench/mtmd tools, `libllama`, `libmtmd` |
 
 Both `just build [target]` and `just install [target]` accept `all` (default), `ggml`/`cpu`, `cuda`, `vulkan`, or `llama`. Every build produces all split packages. The target selects which packages the install step uses.
 
@@ -103,6 +103,8 @@ Help output is the reference for flags accepted by that build of moving upstream
 
 On a multi-GPU system, use `nvidia-smi -L` to find the GPU UUID, then set `CUDA_VISIBLE_DEVICES=<GPU-UUID>` before the command to restrict inference to that card. If you use multiple GPUs, check layer and KV placement in the startup logs.
 
+To serve multiple local models from one running server, start `llama-server --models-dir /path/to/models` in router mode. Select a model by name in API requests. The router can load models on demand and exposes `POST /models/load` and `POST /models/unload`. See the [upstream router documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#using-multiple-models).
+
 ## Check the API
 
 After the server starts, check readiness, model discovery, and text completion.
@@ -136,26 +138,6 @@ PYIMAGE
 ```
 
 Use the MIME type matching the image format and check that the response describes the actual image.
-
-## Optional systemd service
-
-The package installs `llama.cpp.service` and backs up `/etc/conf.d/llama.cpp` as a package configuration file. Set `LLAMA_ARGS` there, for example:
-
-```sh
-LLAMA_ARGS="--model /path/to/model.gguf --ctx-size 8192 --parallel 1 --n-gpu-layers 99 --flash-attn on --threads 16 --jinja --host 127.0.0.1 --port 8080"
-```
-
-Use literal arguments and paths in this environment file. Shell substitutions are unavailable. The included service has no `User=` directive and runs with system-service defaults. Review the unit if you need a dedicated service account or different runtime restrictions.
-
-```sh
-sudo systemctl enable --now llama.cpp.service
-systemctl status llama.cpp.service
-journalctl -u llama.cpp.service -f
-# After changing LLAMA_ARGS or installing a new package:
-sudo systemctl restart llama.cpp.service
-```
-
-Enable or start the service explicitly after package installation.
 
 ## Build output and cleanup
 

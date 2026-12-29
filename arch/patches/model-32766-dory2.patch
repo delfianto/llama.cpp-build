@@ -1,5 +1,5 @@
 diff --git a/conversion/__init__.py b/conversion/__init__.py
-index c94f255..0c64d81 100644
+index e037e71..b66dcf0 100644
 --- a/conversion/__init__.py
 +++ b/conversion/__init__.py
 @@ -86,6 +86,7 @@ TEXT_MODEL_MAP: dict[str, str] = {
@@ -82,15 +82,15 @@ index f466d76..78749e8 100644
  `llama.cpp` can also run models you have downloaded locally to your filesystem.
  
 diff --git a/docs/ops.md b/docs/ops.md
-index 074f055..03e0631 100644
+index 57c270c..92a081d 100644
 --- a/docs/ops.md
 +++ b/docs/ops.md
 @@ -51,7 +51,7 @@ Legend:
  |                             FILL | ❌ | ❌ | ✅ | ✅ | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
  |                   FLASH_ATTN_EXT | ❌ | 🟡 | ✅ | 🟡 | 🟡 | ❌ | 🟡 | 🟡 | ❌ | 🟡 | 🟡 | 🟡 | 🟡 | ❌ | ❌ |
  |                            FLOOR | ❌ | ❌ | ✅ | 🟡 | 🟡 | ❌ | ❌ | ✅ | ✅ | 🟡 | ✅ | ✅ | ✅ | ❌ | ❌ |
--|                  GATED_DELTA_NET | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ✅ | 🟡 | 🟡 | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
-+|                  GATED_DELTA_NET | ❌ | ❌ | ✅ | 🟡 | ✅ | ❌ | ✅ | 🟡 | 🟡 | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
+-|                  GATED_DELTA_NET | ❌ | ✅ | ✅ | ❌ | ✅ | ❌ | ✅ | 🟡 | 🟡 | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
++|                  GATED_DELTA_NET | ❌ | ✅ | ✅ | 🟡 | ✅ | ❌ | ✅ | 🟡 | 🟡 | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
  |                GATED_LINEAR_ATTN | ❌ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ | ❌ | ❌ |
  |                            GEGLU | ❌ | ✅ | ✅ | ✅ | 🟡 | ❌ | 🟡 | 🟡 | 🟡 | 🟡 | ✅ | ✅ | ✅ | ❌ | ❌ |
  |                        GEGLU_ERF | ❌ | ✅ | ✅ | ✅ | 🟡 | ❌ | 🟡 | 🟡 | ❌ | 🟡 | ✅ | ✅ | ✅ | ❌ | ❌ |
@@ -219,10 +219,10 @@ index 2e7e0ed..b074527 100644
  }
  
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index a645f2b..8eea1e5 100644
+index b9f67ba..5cfd828 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
-@@ -3225,10 +3225,11 @@ struct ggml_cplan ggml_graph_plan(
+@@ -3228,10 +3228,11 @@ struct ggml_cplan ggml_graph_plan(
                      } break;
                  case GGML_OP_GATED_DELTA_NET:
                      {
@@ -437,7 +437,7 @@ index f188691..1087fcc 100644
              }
          }
 diff --git a/ggml/src/ggml-cpu/spacemit/ime.cpp b/ggml/src/ggml-cpu/spacemit/ime.cpp
-index 0d6a798..c5a8cc6 100644
+index b782ac2..eef6485 100644
 --- a/ggml/src/ggml-cpu/spacemit/ime.cpp
 +++ b/ggml/src/ggml-cpu/spacemit/ime.cpp
 @@ -1164,7 +1164,7 @@ class tensor_traits_common : public tensor_traits_base {
@@ -450,7 +450,7 @@ index 0d6a798..c5a8cc6 100644
                  }
                  switch (op->src[0]->type) {
 diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
-index 5d131a0..901d54f 100644
+index 95634f9..5aeb904 100644
 --- a/ggml/src/ggml-cuda/fusion.cu
 +++ b/ggml/src/ggml-cuda/fusion.cu
 @@ -457,11 +457,12 @@ static int ggml_cuda_try_gdn_cache_fusion(
@@ -900,7 +900,7 @@ index 9ff564a..378e31c 100644
      struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
  
 diff --git a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
-index 4b9c42b..88110c7 100644
+index 1d4eb9b..bffbd3b 100644
 --- a/gguf-py/gguf/constants.py
 +++ b/gguf-py/gguf/constants.py
 @@ -106,6 +106,15 @@ class Keys:
@@ -1032,10 +1032,10 @@ index 4b9c42b..88110c7 100644
          MODEL_TENSOR.V_MMPROJ,
          MODEL_TENSOR.V_MMPROJ_FC,
 diff --git a/gguf-py/gguf/gguf_writer.py b/gguf-py/gguf/gguf_writer.py
-index 6c46a1d..240d033 100644
+index 4eb537d..a4ec753 100644
 --- a/gguf-py/gguf/gguf_writer.py
 +++ b/gguf-py/gguf/gguf_writer.py
-@@ -1046,6 +1046,36 @@ class GGUFWriter:
+@@ -1048,6 +1048,36 @@ class GGUFWriter:
      def add_token_shift_count(self, count: int) -> None:
          self.add_uint32(Keys.LLM.TOKEN_SHIFT_COUNT.format(arch=self.arch), count)
  
@@ -1073,7 +1073,7 @@ index 6c46a1d..240d033 100644
          self.add_uint32(Keys.LLM.NUM_LOOPS.format(arch=self.arch), count)
  
 diff --git a/gguf-py/gguf/tensor_mapping.py b/gguf-py/gguf/tensor_mapping.py
-index e1e69cb..268c0dd 100644
+index 0dc16f2..06c70d4 100644
 --- a/gguf-py/gguf/tensor_mapping.py
 +++ b/gguf-py/gguf/tensor_mapping.py
 @@ -7,6 +7,16 @@ from .constants import MODEL_ARCH, MODEL_TENSOR, MODEL_TENSORS, TENSOR_NAMES
@@ -1393,7 +1393,7 @@ index fcaef3f..43e5928 100644
      float    ssm_decay_min = 0.0f;
      float    ssm_norm_eps = 0.0f; // 0 = use f_norm_rms_eps
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 8a6bc72..12b7fc4 100644
+index de84239..3667eb3 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -41,6 +41,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
@@ -1405,7 +1405,7 @@ index 8a6bc72..12b7fc4 100644
          case LLM_ARCH_LLAMA:
              return new llama_model_llama(params);
          case LLM_ARCH_LLAMA4:
-@@ -1887,6 +1889,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1888,6 +1890,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
  
      // Place each set of weights once. Extra KV slots reuse the original layer and device.
      const int n_layer_all = llama_model_n_layer_offload(this);
@@ -1413,7 +1413,7 @@ index 8a6bc72..12b7fc4 100644
      const int n_gpu_layers = this->n_gpu_layers();
  
      const bool use_mmap_buffer = true;
-@@ -1970,8 +1973,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1971,8 +1974,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
          splits[i] = split_sum != 0.0f ? splits[i] / split_sum : float(i + 1) / n_devices();
      }
  
@@ -1424,7 +1424,7 @@ index 8a6bc72..12b7fc4 100644
      auto get_layer_buft_list = [&](int il) -> llama_model::impl::layer_dev {
          const bool is_swa = il < n_layer_all && hparams.is_swa(il);
          if (il < i_gpu_start || (il - i_gpu_start) >= act_gpu_layers) {
-@@ -1989,13 +1992,14 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1990,13 +1993,14 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
      pimpl->dev_input = { cpu_dev, &pimpl->cpu_buft_list };
  
      // assign the repeating layers to the devices according to the splits
@@ -1442,7 +1442,7 @@ index 8a6bc72..12b7fc4 100644
  
      const auto TENSOR_NOT_REQUIRED = llama_model_loader::TENSOR_NOT_REQUIRED;
  
-@@ -2015,10 +2019,18 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2016,10 +2020,18 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
          // call the per-model loading function
          load_arch_tensors(ml);
  
@@ -1464,7 +1464,7 @@ index 8a6bc72..12b7fc4 100644
                  layer.k_cache_s = create_tensor(tn(LLM_TENSOR_ATTN_K, "k_scale", i), {1}, TENSOR_NOT_REQUIRED);
                  layer.v_cache_s = create_tensor(tn(LLM_TENSOR_ATTN_V, "v_scale", i), {1}, TENSOR_NOT_REQUIRED);
  
-@@ -2180,7 +2192,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2181,7 +2193,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
      }
  
      if (llama_supports_gpu_offload()) {
@@ -1473,7 +1473,7 @@ index 8a6bc72..12b7fc4 100644
  
          int n_repeating = n_gpu;
          if (n_repeating > 0) {
-@@ -2189,8 +2201,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2190,8 +2202,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
          }
          LLAMA_LOG_INFO("%s: offloading %d repeating layers to GPU\n", __func__, n_repeating);
  
@@ -1484,7 +1484,7 @@ index 8a6bc72..12b7fc4 100644
  
          LLAMA_LOG_INFO("%s: offloaded %d/%d layers to GPU\n", __func__, std::min(n_gpu_layers, max_offloadable_layers), max_backend_supported_layers);
      }
-@@ -2952,7 +2964,7 @@ void llama_model::print_info() const {
+@@ -2953,7 +2965,7 @@ void llama_model::print_info() const {
  }
  
  ggml_backend_dev_t llama_model::dev_layer(int il) const {
@@ -1493,7 +1493,7 @@ index 8a6bc72..12b7fc4 100644
  }
  
  ggml_backend_dev_t llama_model::dev_output() const {
-@@ -3001,7 +3013,7 @@ static ggml_backend_buffer_type_t select_buft(const buft_list_t & buft_list, con
+@@ -3002,7 +3014,7 @@ static ggml_backend_buffer_type_t select_buft(const buft_list_t & buft_list, con
  
  ggml_backend_buffer_type_t llama_model::select_buft(int il) const {
      return ::select_buft(
@@ -1502,7 +1502,7 @@ index 8a6bc72..12b7fc4 100644
              [&](ggml_context * ctx) {
                  ggml_tensor * cur = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, hparams.n_embd);
                  ggml_tensor * layer_dir = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, hparams.n_embd);
-@@ -3360,11 +3372,11 @@ int32_t llama_model_n_embd_nextn(const llama_model * model) {
+@@ -3361,11 +3373,11 @@ int32_t llama_model_n_embd_nextn(const llama_model * model) {
  }
  
  int32_t llama_model_n_layer(const llama_model * model) {
@@ -1516,7 +1516,7 @@ index 8a6bc72..12b7fc4 100644
  }
  
  int32_t llama_model_n_layer_nextn(const llama_model * model) {
-@@ -3444,6 +3456,7 @@ std::vector<float> llama_model_decision_calibration(const struct llama_model * m
+@@ -3445,6 +3457,7 @@ std::vector<float> llama_model_decision_calibration(const struct llama_model * m
  llama_rope_type llama_model_rope_type(const llama_model * model) {
      switch (model->arch) {
          // these models do not use RoPE
@@ -1982,8 +1982,18 @@ index 8a27c7a..231fee6 100644
  struct llama_model_llama : public llama_model_base {
      llama_model_llama(const struct llama_model_params & params) : llama_model_base(params) {}
      void load_arch_hparams(llama_model_loader & ml) override;
+diff --git a/src/models/moshi.cpp b/src/models/moshi.cpp
+index 9a729b7..504f20c 100644
+--- a/src/models/moshi.cpp
++++ b/src/models/moshi.cpp
+@@ -1,4 +1,5 @@
+ #include "models.h"
++#include "llama-kv-cache.h"
+ 
+ // backbone of the Moshi family (e.g. Hibiki): one position per audio frame, the input rows (text + audio codes)
+ // are built by mtmd, the head predicts the next text token. Every layer attends to the same sliding window, see create_memory().
 diff --git a/tests/test-backend-ops/fusion.cpp b/tests/test-backend-ops/fusion.cpp
-index 7e89adc..00e7de7 100644
+index cc11531..38ca145 100644
 --- a/tests/test-backend-ops/fusion.cpp
 +++ b/tests/test-backend-ops/fusion.cpp
 @@ -2351,6 +2351,7 @@ struct test_gated_delta_net_cache_fusion : public test_case {
@@ -2062,7 +2072,7 @@ index 7e89adc..00e7de7 100644
      }
  
      void initialize_tensors(ggml_context * ctx) override {
-@@ -5216,6 +5222,7 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
+@@ -5269,6 +5275,7 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
      test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 32,   8, 1));
      test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 64,   1, 1, false, 4));
      test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 64,  64, 1, false, 4));
@@ -2260,7 +2270,7 @@ index 5eaf306..50cd6e0 100644
 +    }
  }
 diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
-index 1004c01..8928915 100644
+index 607da6f..caa6572 100644
 --- a/tests/test-llama-archs.cpp
 +++ b/tests/test-llama-archs.cpp
 @@ -8,6 +8,7 @@
@@ -2310,20 +2320,20 @@ index 1004c01..8928915 100644
          struct gguf_context * gguf_ctx, FILE * file, const size_t seed, const float stdev,
          const std::vector<ggml_backend_dev_t> & devs,
          const llama_split_mode split_mode = LLAMA_SPLIT_MODE_LAYER,
--        const llama_model_tensor_buft_override * tensor_buft_overrides = nullptr, bool pos_invariant = false) {
-+        const llama_model_tensor_buft_override * tensor_buft_overrides = nullptr, bool pos_invariant = false, int n_gpu_layers = -1) {
+-        const llama_model_tensor_buft_override * tensor_buft_overrides = nullptr, bool pos_invariant = false, bool no_host = false) {
++        const llama_model_tensor_buft_override * tensor_buft_overrides = nullptr, bool pos_invariant = false, bool no_host = false, int n_gpu_layers = -1) {
      GGML_ASSERT((gguf_ctx == nullptr) != (file == nullptr));
      llama_model_params model_params = llama_model_default_params();
      model_params.progress_callback = silent_model_load_progress;
-@@ -1103,6 +1123,7 @@ static llama_model_ptr get_model(
-     model_params.devices = devs_copy.data();
+@@ -1104,6 +1124,7 @@ static llama_model_ptr get_model(
      model_params.split_mode = split_mode;
      model_params.tensor_buft_overrides = tensor_buft_overrides;
+     model_params.no_host = no_host;
 +    model_params.n_gpu_layers = n_gpu_layers;
  
      tensor_data_params tensor_params = { seed, stdev, pos_invariant };
      llama_model_ptr model(gguf_ctx != nullptr ?
-@@ -1560,6 +1581,80 @@ static std::string get_device_label(ggml_backend_dev_t dev) {
+@@ -1564,6 +1585,80 @@ static std::string get_device_label(ggml_backend_dev_t dev) {
      return std::string(desc) + " (" + name + ")";
  }
  
@@ -2348,7 +2358,7 @@ index 1004c01..8928915 100644
 +        gguf_set_val_str(metadata.get(), kv(LLM_KV_RECURRENT_KV_CACHE_MODE).c_str(), cfg.cache_mode);
 +        const auto run = [&](bool cpu, uint32_t n_ubatch) {
 +            auto model = get_model(metadata.get(), nullptr, seed, stdev, cpu ? std::vector<ggml_backend_dev_t>{} : devs,
-+                    LLAMA_SPLIT_MODE_LAYER, nullptr, false, cfg.n_gpu_layers);
++                    LLAMA_SPLIT_MODE_LAYER, nullptr, false, false, cfg.n_gpu_layers);
 +            if (llama_model_n_layer(model.get()) != 5) {
 +                throw std::runtime_error("physical layer count changed with loop count");
 +            }
@@ -2404,7 +2414,7 @@ index 1004c01..8928915 100644
  static int test_backends(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity, const char * target_backend) {
      struct user_data_t {
          struct {
-@@ -1812,6 +1907,11 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
+@@ -1829,6 +1924,11 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                              test_ok = false;
                          }
  
@@ -2416,13 +2426,3 @@ index 1004c01..8928915 100644
                          // the k-pool layout is updated in place when drafts are rejected
                          // TODO: the meta backend aborts with n_rs_seq > 0 (view of permuted tensor not implemented)
                          if ((arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_GLM5_NEXT || arch == LLM_ARCH_GLM_LOOP ||
-diff --git a/src/models/moshi.cpp b/src/models/moshi.cpp
-index 9a729b7..504f20c 100644
---- a/src/models/moshi.cpp
-+++ b/src/models/moshi.cpp
-@@ -1,4 +1,5 @@
- #include "models.h"
-+#include "llama-kv-cache.h"
- 
- // backbone of the Moshi family (e.g. Hibiki): one position per audio frame, the input rows (text + audio codes)
- // are built by mtmd, the head predicts the next text token. Every layer attends to the same sliding window, see create_memory().

@@ -1,7 +1,7 @@
 pkgbase = llama.cpp-git
 	pkgdesc = Patched llama.cpp HEAD split packages for Ryzen 9950X, RTX 3000+ CUDA (SM 86/89/120+) and Vulkan
-	pkgver = 1798461217.126f6a9
-	pkgrel = 2
+	pkgver = 1798535453.ce54623
+	pkgrel = 1
 	url = https://github.com/ggml-org/llama.cpp
 	arch = x86_64
 	groups = tc
@@ -18,14 +18,10 @@ pkgbase = llama.cpp-git
 	options = !debug
 	source = llama.cpp-git::git+https://github.com/ggml-org/llama.cpp.git#branch=master
 	source = build-config.sh
-	source = llama.cpp.conf
-	source = llama.cpp.service
 	source = flashalign-LICENSE::https://raw.githubusercontent.com/Aevonix/FlashAlign/91ac473433d51372ccb44b5cbedfba8a5c511487/engines/llamacpp/LICENSE
 	source = flashalign-NOTICE.md::https://raw.githubusercontent.com/Aevonix/FlashAlign/91ac473433d51372ccb44b5cbedfba8a5c511487/engines/llamacpp/NOTICE.md
 	sha256sums = SKIP
 	sha256sums = e895296079f429f75852dc8802759644112d6d6b4c1379733ebb25684ac9a53a
-	sha256sums = 53fa70cfe40cb8a3ca432590e4f76561df0f129a31b121c9b4b34af0da7c4d87
-	sha256sums = 0377d08a07bda056785981d3352ccd2dbc0387c4836f91fb73e6b790d836620d
 	sha256sums = 0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0
 	sha256sums = c8a365bb3b0f9da0a3269abbe62f924a23628a11409e2b6f8d0aee006f5d7a7a
 
@@ -72,4 +68,3 @@ pkgname = llama.cpp-git
 	optdepends = ffmpeg: video input in multimodal tools
 	provides = llama-cpp
 	conflicts = llama-cpp
-	backup = etc/conf.d/llama.cpp

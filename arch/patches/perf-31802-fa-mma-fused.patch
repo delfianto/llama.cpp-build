@@ -923,7 +923,7 @@ index c3eb9eb..54b0b5f 100644
  
  template <int DKQ, int DV, int ncols1, int ncols2, ggml_type type_K = GGML_TYPE_F16, ggml_type type_V = GGML_TYPE_F16>
 diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
-index 1c02bfa..d484a88 100644
+index 308e8d8..8e81552 100644
 --- a/ggml/src/ggml-cuda/fattn.cu
 +++ b/ggml/src/ggml-cuda/fattn.cu
 @@ -480,6 +480,35 @@ bool ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(const int cc, const ggml_
@@ -949,7 +949,7 @@ index 1c02bfa..d484a88 100644
 +    if (turing_mma_available(cc) && ne11 <= 8/ncols2) {
 +        return 8/ncols2;
 +    }
-+    if (ne11 <= 16/ncols2) {
++    if (!volta_mma_available(cc) && ne11 <= 16/ncols2) {
 +        return 16/ncols2;
 +    }
 +    if (ne11 <= 32/ncols2 || (GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) == GGML_CUDA_CC_TURING) ||
@@ -987,7 +987,7 @@ index 1c02bfa..d484a88 100644
      }
  
      if constexpr (ncols2 <= 16) {
--        if (Q->ne[1] <= 16/ncols2) {
+-        if (!volta_mma_available(cc) && Q->ne[1] <= 16/ncols2) {
 +        if (ncols1 == 16/ncols2) {
              ggml_cuda_flash_attn_ext_mma_f16_case<DKQ, DV, 16/ncols2, ncols2, type_K, type_V>(ctx, dst);
              return;

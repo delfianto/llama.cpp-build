@@ -6,8 +6,8 @@ pkgname=(
     ggml-vulkan-git
     llama.cpp-git
 )
-pkgver=1798461217.126f6a9
-pkgrel=2
+pkgver=1798535453.ce54623
+pkgrel=1
 pkgdesc='Patched llama.cpp HEAD split packages for Ryzen 9950X, RTX 3000+ CUDA (SM 86/89/120+) and Vulkan'
 arch=(x86_64)
 url='https://github.com/ggml-org/llama.cpp'
@@ -28,13 +28,11 @@ _patches=(
     fix-31621-multimodal-prompt-cache.patch
     fix-34123-json-schema-grammar.patch
     fix-31483-swa-cache-rollback.patch
-    fix-34469-swa-slot-restore.patch
     fix-31161-ngram-cache-bounds.patch
     fix-25592-recurrent-checkpoints.patch
     model-32766-dory2.patch
     model-32766-dory2-vulkan.patch
     model-29823-ouro.patch
-    model-35686-minicpmo5-5.patch
     model-34289-deepseek-vl2-tiny.patch
     model-36004-olmicro.patch
     model-32200-raon1-nano.patch
@@ -42,7 +40,6 @@ _patches=(
     model-33298-bailingmoe2-loop.patch
     model-33432-olala.patch
     perf-35868-fa-vec-quant.patch
-    perf-34310-moe-mmq-pipe.patch
     perf-34808-gdn-rms-gate.patch
     perf-34075-qsa-q4-decode.patch
     perf-33767-mtp-no-pp.patch
@@ -69,13 +66,11 @@ _patch_sums=(
     '7ae4ca719e6457b59f4f858bed3a6fe0557eb8a8e7eaba37da454cd86f301a6b'
     '4ae388ae1464f11e3aa14770da3fcbe6ab1c6fb4344c164239c0c4b4f3e6b881'
     '37b20d0cbdf198eecc714b8a1a6aedb9041d781fc97a1328b7db854ada5380e5'
-    '8ed852453a4b7d3531f157522e85a036c28cf12430dd2a673eaf8d425ca7588a'
     '3b39c498f81b043151bdcbbeed3bee949877d4560e83f3df44e580b595ef6533'
     '8f02e71d538fd9f29dd9c13ee33bb71d08cb5a399a9d1ce00acf7e69fcb33a8c'
-    '288f3c47293d87807fdc1cbf15dfcb9812a2089bc6ede76e03a3fd5d5b7fb59e'
-    'ec6cbef39079d62950c65e0e3a0c2d6e0e8a81b61112855c5ba994b351985e35'
+    'fe60035584473bd36cd4993ab29a1efd0dd3747c6bca1e973ea6a0d4a663c023'
+    'd2266d92e7550df1e20aca2cc40e22c6e0ef7e1d0c6bbce33232daee80963d98'
     '98314b1fffbad0bb293365364b690d4c2794215bb934777066916d5ee507a6b8'
-    '8169f4ae73f67ce0d0354ec9ac7e739258fd401d228eecd44a559734ff75072b'
     'd230c5391aaa283e22799e505eca639040bfade23c3f97bd3b2822621d456ec6'
     '80e3a9097d7c4471cfc93952a4d86e2ff204eb5ece87193f0e4cb0019b9fda04'
     '96352aac42836324eae2d97a56d4a43427eafe802323e01eadd938eaf5f979ca'
@@ -83,7 +78,6 @@ _patch_sums=(
     'c3170a896c5f2e4bb9f0b527175d39a9b02dae1c47e65657d86f9f5eb12b9d35'
     '514c20ce75acc2b3d634b6c6f7ee5427439189603738e9e26f3525a6882fc429'
     'fde9c8ad8305afaf612b4a9fcb27c745fb87879b8ff595a37d06e353c4b1bad6'
-    '914b19c4ac76a5be8b531dc6f854152a7b2b760a15b3d558f9e2ddd7f39940c9'
     '4a36c74360b4037291f260ad9b884548ea6cf4a5dbbc931c2ed7082f4f123ce4'
     '585afa498645b7239465720d02987bcc16cfc654972fdfeceb8579439614361b'
     'aa394edea6b165faa3ebdb5159bf07966526a2bc4ddc9f2a4e90ffc00a75dd10'
@@ -99,18 +93,16 @@ _patch_sums=(
     '56671c3ca11722f336099d401ad888cbb3d6eb6fd8cd39a7d6bcb94a58c435e8'
     '43092564140b888e065344ce6b8f4865899a95cb41fd573874dc9a1bef9f40c8'
     'edeaa03825aa301d3043bba03068565a6446f7696e3444a214c69ea1cd4e5c5a'
-    'affbce3ce724d2601dfc36f10941337276401b2a5b4290e68966ad582ba71dbd'
+    '6d635b7c531303c0ed8e7fcc7309cfff95ad0b99109a98aba59d1e67d82b86e3'
     'c9020d9ead8a621e0f8205723a2ad536d3f283c18e10b8012cd452f4acda0a2d'
 )
 _flashalign_source='https://raw.githubusercontent.com/Aevonix/FlashAlign/91ac473433d51372ccb44b5cbedfba8a5c511487/engines/llamacpp'
 source=('llama.cpp-git::git+https://github.com/ggml-org/llama.cpp.git#branch=master'
-        build-config.sh llama.cpp.conf llama.cpp.service
+        build-config.sh
         "flashalign-LICENSE::${_flashalign_source}/LICENSE"
         "flashalign-NOTICE.md::${_flashalign_source}/NOTICE.md")
 sha256sums=('SKIP'
             'e895296079f429f75852dc8802759644112d6d6b4c1379733ebb25684ac9a53a'
-            '53fa70cfe40cb8a3ca432590e4f76561df0f129a31b121c9b4b34af0da7c4d87'
-            '0377d08a07bda056785981d3352ccd2dbc0387c4836f91fb73e6b790d836620d'
             '0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0'
             'c8a365bb3b0f9da0a3269abbe62f924a23628a11409e2b6f8d0aee006f5d7a7a')
 
@@ -197,7 +189,6 @@ package_llama.cpp-git() {
     )
     provides=(llama-cpp)
     conflicts=(llama-cpp)
-    backup=(etc/conf.d/llama.cpp)
 
     install -dm755 "$pkgdir/usr/lib/cmake" "$pkgdir/usr/lib/pkgconfig" "$pkgdir/usr/include"
     cp -a "$srcdir/stage/usr/bin" "$pkgdir/usr/"
@@ -208,6 +199,4 @@ package_llama.cpp-git() {
     cp -a "$srcdir/stage/usr/lib/pkgconfig/llama.pc" "$pkgdir/usr/lib/pkgconfig/"
     install -Dm644 "$srcdir/llama.cpp-git/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -m644 "$srcdir/flashalign-LICENSE" "$srcdir/flashalign-NOTICE.md" "$pkgdir/usr/share/licenses/$pkgname/"
-    install -Dm644 "$srcdir/llama.cpp.conf" "$pkgdir/etc/conf.d/llama.cpp"
-    install -Dm644 "$srcdir/llama.cpp.service" "$pkgdir/usr/lib/systemd/system/llama.cpp.service"
 }
