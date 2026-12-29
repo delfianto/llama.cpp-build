@@ -6,7 +6,7 @@ pkgname=(
     ggml-vulkan-git
     llama.cpp-git
 )
-pkgver=1798535453.ce54623
+pkgver=1798540500.52df7c2
 pkgrel=1
 pkgdesc='Patched llama.cpp HEAD split packages for Ryzen 9950X, RTX 3000+ CUDA (SM 86/89/120+) and Vulkan'
 arch=(x86_64)
