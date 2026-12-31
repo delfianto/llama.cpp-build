@@ -59,6 +59,7 @@ successful compile as sufficient evidence.
 | `NOTICE.md` | Per-file license map and redistribution notes |
 | `arch/src/` | Gitignored source mirror, build tree, investigation artifacts |
 | `arch/pkg/` | Gitignored finished `.pkg.tar.zst` packages |
+| `.agents/skills/` | Agent skills for repeatable maintenance workflows (SKILL.md + bundled scripts) |
 
 `arch/src/investigate-*` may contain valuable evidence (core-dump analyses, logs,
 patched test builds, offline fixtures). Treat it as scratch/evidence, do not delete
@@ -439,6 +440,22 @@ the evidence or overclaim a root cause.
   prompt tokens incl. BOS for 512 requests, and checks the expected one-token cache
   reuse pattern. It was designed to reproduce request/cache state without the live
   server; keep model/projector paths and temp ports isolated from production.
+
+## Agent skills
+
+Repeatable workflows are packaged as skills under `.agents/skills/` (used by codex,
+antigravity, pi, and opencode). Load the matching skill before doing the work:
+
+| Skill | Use for |
+| --- | --- |
+| `upstream-rebase` | Syncing the patch series to a new upstream commit, resolving conflicts, preserving local fixes, retiring mainlined patches, updating `_patch_sums`/`.SRCINFO`/ledger/docs. Bundled scripts: `check-patch-sums.sh`, `replay-patch-series.sh`. |
+| `validate-patch-series` | Metadata checks, clean replay hash match, CPU CTest, gguf-py, offline server tests, extracted-package GPU smoke tests, and exact reporting rules. |
+| `optimized-build` | Split-package builds (latest vs pinned), incremental CMake iteration, GPU/live-env safety checks, `BUILD_JOBS`, flag-change discipline. |
+| `perf-and-model-hunting` | Finding/trialing upstream perf patches (interleaved A/B/B/A, SM86/SM89 correctness gates, accept/reject bar) and triaging HF models (upstream support check, converter-only alias vs C++ patch). Bundled script: `triage-hf-model.sh`. |
+
+Scripts compute the repo root from `git rev-parse --show-toplevel`; run them from anywhere
+inside the repo. Keep skill instructions and scripts updated when repo paths or expected
+test counts change.
 
 ## Working style for agents
 
