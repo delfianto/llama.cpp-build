@@ -193,7 +193,7 @@ index 0000000..e8eab41
 +
 +        yield new_name, data_torch
 diff --git a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
-index 4cab7ea..c1ba9ce 100644
+index 6600ca0..5bebba1 100644
 --- a/gguf-py/gguf/constants.py
 +++ b/gguf-py/gguf/constants.py
 @@ -218,6 +218,7 @@ class Keys:
@@ -212,7 +212,7 @@ index 4cab7ea..c1ba9ce 100644
          DT_B_C_RMS     = "{arch}.ssm.dt_b_c_rms"
          NORM_EPSILON   = "{arch}.ssm.norm_epsilon"
  
-@@ -783,6 +785,7 @@ class MODEL_ARCH(IntEnum):
+@@ -795,6 +797,7 @@ class MODEL_ARCH(IntEnum):
      QUARK            = auto()
      OLMICRO          = auto()
      ZAYA1            = auto()
@@ -220,7 +220,7 @@ index 4cab7ea..c1ba9ce 100644
      DREAM            = auto()
      SMALLTHINKER     = auto()
      LLADA            = auto()
-@@ -1657,6 +1660,21 @@ class MODEL_TENSOR(IntEnum):
+@@ -1683,6 +1686,21 @@ class MODEL_TENSOR(IntEnum):
      ROUTER_FC1             = auto()
      ROUTER_FC2             = auto()
      ROUTER_OUT             = auto()
@@ -242,7 +242,7 @@ index 4cab7ea..c1ba9ce 100644
      # lfm2 audio
      A_ENC_NORM_CONV        = auto()
      A_ENC_LINEAR_POS       = auto()
-@@ -1861,6 +1879,7 @@ MODEL_ARCH_NAMES: dict[MODEL_ARCH, str] = {
+@@ -1888,6 +1906,7 @@ MODEL_ARCH_NAMES: dict[MODEL_ARCH, str] = {
      MODEL_ARCH.QUARK:            "quark",
      MODEL_ARCH.OLMICRO:          "olmicro",
      MODEL_ARCH.ZAYA1:            "zaya1",
@@ -250,7 +250,7 @@ index 4cab7ea..c1ba9ce 100644
      MODEL_ARCH.DREAM:            "dream",
      MODEL_ARCH.SMALLTHINKER:     "smallthinker",
      MODEL_ARCH.LLADA:            "llada",
-@@ -2772,12 +2791,64 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
+@@ -2813,12 +2832,64 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
      MODEL_TENSOR.ROUTER_FC1:                "blk.{bid}.ffn_router_fc1",
      MODEL_TENSOR.ROUTER_FC2:                "blk.{bid}.ffn_router_fc2",
      MODEL_TENSOR.ROUTER_OUT:                "blk.{bid}.ffn_router_out",
@@ -316,10 +316,10 @@ index 4cab7ea..c1ba9ce 100644
          MODEL_TENSOR.TOKEN_EMBD,
          MODEL_TENSOR.OUTPUT_NORM,
 diff --git a/gguf-py/gguf/gguf_writer.py b/gguf-py/gguf/gguf_writer.py
-index 2e32c91..317b248 100644
+index b6af522..f65debe 100644
 --- a/gguf-py/gguf/gguf_writer.py
 +++ b/gguf-py/gguf/gguf_writer.py
-@@ -1109,6 +1109,9 @@ class GGUFWriter:
+@@ -1111,6 +1111,9 @@ class GGUFWriter:
      def add_kv_lora_rank(self, length: int) -> None:
          self.add_uint32(Keys.Attention.KV_LORA_RANK.format(arch=self.arch), length)
  
@@ -329,7 +329,7 @@ index 2e32c91..317b248 100644
      def add_decay_lora_rank(self, length: int) -> None:
          self.add_uint32(Keys.Attention.DECAY_LORA_RANK.format(arch=self.arch), length)
  
-@@ -1395,6 +1398,9 @@ class GGUFWriter:
+@@ -1397,6 +1400,9 @@ class GGUFWriter:
      def add_ssm_group_count(self, value: int) -> None:
          self.add_uint32(Keys.SSM.GROUP_COUNT.format(arch=self.arch), value)
  
@@ -340,13 +340,13 @@ index 2e32c91..317b248 100644
          self.add_bool(Keys.SSM.DT_B_C_RMS.format(arch=self.arch), value)
  
 diff --git a/gguf-py/gguf/tensor_mapping.py b/gguf-py/gguf/tensor_mapping.py
-index 35ea211..b6c5646 100644
+index d6aa0b1..d110c6b 100644
 --- a/gguf-py/gguf/tensor_mapping.py
 +++ b/gguf-py/gguf/tensor_mapping.py
-@@ -3568,6 +3568,41 @@ class TensorNameMap:
- 
-     # architecture-specific block mappings
-     arch_block_mappings_cfg: dict[MODEL_ARCH, dict[MODEL_TENSOR, tuple[str, ...]]] = {
+@@ -3604,6 +3604,41 @@ class TensorNameMap:
+             MODEL_TENSOR.FFN_DOWN:        ("model.dfly_layers.{bid}.mlp.down_proj",),
+             MODEL_TENSOR.FFN_UP:          ("model.dfly_layers.{bid}.mlp.up_proj",),
+         },
 +        MODEL_ARCH.OLALA: {
 +            # the converter appends mixer.in_proj_dyn (B, C and the rotary angles) to ssm_in
 +            MODEL_TENSOR.SSM_IN:           ("model.layers.{bid}.mixer.in_proj",),
@@ -386,10 +386,10 @@ index 35ea211..b6c5646 100644
              MODEL_TENSOR.HC_ATTN_READ:     ("layers.{bid}.attention_connection.reader.read_logit",),
              MODEL_TENSOR.HC_ATTN_WRITE:    ("layers.{bid}.attention_connection.writer.write_logit",),
 diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
-index 16db5d0..878df0d 100644
+index 44bf5d9..afcfcb4 100644
 --- a/src/llama-arch.cpp
 +++ b/src/llama-arch.cpp
-@@ -151,6 +151,7 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
+@@ -152,6 +152,7 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
      { LLM_ARCH_LFM3,             "lfm3"             },
      { LLM_ARCH_QUARK,            "quark"            },
      { LLM_ARCH_ZAYA1,            "zaya1"            },
@@ -397,7 +397,7 @@ index 16db5d0..878df0d 100644
      { LLM_ARCH_DREAM,            "dream"            },
      { LLM_ARCH_SMALLTHINKER,     "smallthinker"     },
      { LLM_ARCH_LLADA,            "llada"            },
-@@ -344,6 +345,7 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
+@@ -345,6 +346,7 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
      { LLM_KV_ATTENTION_CAUSAL,                       "%s.attention.causal"                       },
      { LLM_KV_ATTENTION_Q_LORA_RANK,                  "%s.attention.q_lora_rank"                  },
      { LLM_KV_ATTENTION_KV_LORA_RANK,                 "%s.attention.kv_lora_rank"                 },
@@ -405,7 +405,7 @@ index 16db5d0..878df0d 100644
      { LLM_KV_ATTENTION_DECAY_LORA_RANK,              "%s.attention.decay_lora_rank"              },
      { LLM_KV_ATTENTION_ICLR_LORA_RANK,               "%s.attention.iclr_lora_rank"               },
      { LLM_KV_ATTENTION_VALUE_RESIDUAL_MIX_LORA_RANK, "%s.attention.value_residual_mix_lora_rank" },
-@@ -454,6 +456,7 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
+@@ -455,6 +457,7 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
      { LLM_KV_SSM_STATE_SIZE,     "%s.ssm.state_size"     },
      { LLM_KV_SSM_TIME_STEP_RANK, "%s.ssm.time_step_rank" },
      { LLM_KV_SSM_GROUP_COUNT,    "%s.ssm.group_count"    },
@@ -413,7 +413,7 @@ index 16db5d0..878df0d 100644
      { LLM_KV_SSM_DT_B_C_RMS,     "%s.ssm.dt_b_c_rms"     },
      { LLM_KV_SSM_NORM_EPS,       "%s.ssm.norm_epsilon"   },
  
-@@ -1027,6 +1030,20 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
+@@ -1055,6 +1058,20 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
      { LLM_TENSOR_ROUTER_FC1,                             "blk.%d.ffn_router_fc1" },
      { LLM_TENSOR_ROUTER_FC2,                             "blk.%d.ffn_router_fc2" },
      { LLM_TENSOR_ROUTER_OUT,                             "blk.%d.ffn_router_out" },
@@ -434,7 +434,7 @@ index 16db5d0..878df0d 100644
      { LLM_TENSOR_ATTN_V_GATE,                            "blk.%d.attn_v_gate" },
      { LLM_TENSOR_ATTN_V_EXPS,                            "blk.%d.attn_v_exps" },
      { LLM_TENSOR_OUTPUT_LEXICAL,                         "output" },
-@@ -1501,6 +1518,21 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
+@@ -1546,6 +1563,21 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
      {LLM_TENSOR_ROUTER_FC2,                 {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
      {LLM_TENSOR_ROUTER_OUT,                 {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
  
@@ -456,7 +456,7 @@ index 16db5d0..878df0d 100644
      {LLM_TENSOR_ATTN_V_GATE,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
      {LLM_TENSOR_ATTN_V_EXPS,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT_ID}},
      {LLM_TENSOR_OUTPUT_LEXICAL,             {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_GET_ROWS}},
-@@ -1594,6 +1626,7 @@ bool llm_arch_is_hybrid(const llm_arch & arch) {
+@@ -1639,6 +1671,7 @@ bool llm_arch_is_hybrid(const llm_arch & arch) {
          case LLM_ARCH_QUARK:
          case LLM_ARCH_OLMICRO:
          case LLM_ARCH_ZAYA1:
@@ -464,7 +464,7 @@ index 16db5d0..878df0d 100644
          case LLM_ARCH_NEMOTRON_H:
          case LLM_ARCH_NEMOTRON_H_MOE:
          case LLM_ARCH_METIS16:
-@@ -1691,6 +1724,7 @@ bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
+@@ -1737,6 +1770,7 @@ bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
          case LLM_ARCH_SENSENOVA_LOOP:
          case LLM_ARCH_CLOVER_MOE:
          case LLM_ARCH_ZAYA1:
@@ -473,10 +473,10 @@ index 16db5d0..878df0d 100644
          case LLM_ARCH_MPT:
          case LLM_ARCH_BLOOM:  // ALiBi
 diff --git a/src/llama-arch.h b/src/llama-arch.h
-index b5fb77a..a6db8bb 100644
+index 8ec01ac..460d544 100644
 --- a/src/llama-arch.h
 +++ b/src/llama-arch.h
-@@ -155,6 +155,7 @@ enum llm_arch {
+@@ -156,6 +156,7 @@ enum llm_arch {
      LLM_ARCH_LFM3,
      LLM_ARCH_QUARK,
      LLM_ARCH_ZAYA1,
@@ -484,7 +484,7 @@ index b5fb77a..a6db8bb 100644
      LLM_ARCH_DREAM,
      LLM_ARCH_SMALLTHINKER,
      LLM_ARCH_LLADA,
-@@ -350,6 +351,7 @@ enum llm_kv {
+@@ -351,6 +352,7 @@ enum llm_kv {
      LLM_KV_ATTENTION_CAUSAL,
      LLM_KV_ATTENTION_Q_LORA_RANK,
      LLM_KV_ATTENTION_KV_LORA_RANK,
@@ -492,7 +492,7 @@ index b5fb77a..a6db8bb 100644
      LLM_KV_ATTENTION_DECAY_LORA_RANK,
      LLM_KV_ATTENTION_ICLR_LORA_RANK,
      LLM_KV_ATTENTION_VALUE_RESIDUAL_MIX_LORA_RANK,
-@@ -458,6 +460,7 @@ enum llm_kv {
+@@ -459,6 +461,7 @@ enum llm_kv {
      LLM_KV_SSM_STATE_SIZE,
      LLM_KV_SSM_TIME_STEP_RANK,
      LLM_KV_SSM_GROUP_COUNT,
@@ -500,7 +500,7 @@ index b5fb77a..a6db8bb 100644
      LLM_KV_SSM_DT_B_C_RMS,
      LLM_KV_SSM_NORM_EPS,
  
-@@ -1030,6 +1033,20 @@ enum llm_tensor {
+@@ -1058,6 +1061,20 @@ enum llm_tensor {
      LLM_TENSOR_ROUTER_FC1,
      LLM_TENSOR_ROUTER_FC2,
      LLM_TENSOR_ROUTER_OUT,
@@ -578,10 +578,10 @@ index 397897f..3a2ad50 100644
      add_kv(LLM_KV_SSM_NORM_EPS,                      hparams.ssm_norm_eps);
  
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index fccd0b0..68f1f8c 100644
+index 275b815..b627069 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -358,6 +358,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
+@@ -360,6 +360,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
              return new llama_model_quark(params);
          case LLM_ARCH_ZAYA1:
              return new llama_model_zaya1(params);
@@ -590,7 +590,7 @@ index fccd0b0..68f1f8c 100644
          case LLM_ARCH_SMALLTHINKER:
              return new llama_model_smallthinker(params);
          case LLM_ARCH_GROVEMOE:
-@@ -3486,6 +3488,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
+@@ -3490,6 +3492,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
          case LLM_ARCH_RWKV7:
          case LLM_ARCH_ARWKV7:
          case LLM_ARCH_WAVTOKENIZER_DEC:
@@ -643,7 +643,7 @@ index 502a780..28b9697 100644
  
      struct llama_layer_switch_lora switch_lora;
 diff --git a/src/llama-quant.cpp b/src/llama-quant.cpp
-index 5073ed4..47c0067 100644
+index 31c19d9..6afb2eb 100644
 --- a/src/llama-quant.cpp
 +++ b/src/llama-quant.cpp
 @@ -353,6 +353,14 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
@@ -662,10 +662,10 @@ index 5073ed4..47c0067 100644
      if (arch == LLM_ARCH_ZAYA1) {
          quantize &= name.find("ffn_router_")  == std::string::npos;
 diff --git a/src/models/models.h b/src/models/models.h
-index 8efa1cc..bc78acc 100644
+index a2d43cf..0813295 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
-@@ -3043,6 +3043,27 @@ struct llama_model_zaya1 : public llama_model_base {
+@@ -3083,6 +3083,27 @@ struct llama_model_zaya1 : public llama_model_base {
      std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
  };
  
@@ -1351,7 +1351,7 @@ index 0000000..bf66a91
 +    res->t_logits = cur;
 +}
 diff --git a/tests/fusion/MTL.csv b/tests/fusion/MTL.csv
-index 8b4caec..0ef1a1b 100644
+index 552b121..bf6176e 100644
 --- a/tests/fusion/MTL.csv
 +++ b/tests/fusion/MTL.csv
 @@ -285,6 +285,9 @@ nanbeige            ,0   ,any     ,RMS_NORM+MUL                ,      5
@@ -1365,10 +1365,10 @@ index 8b4caec..0ef1a1b 100644
  olmo2               ,0   ,any     ,RMS_NORM+MUL+ADD            ,      4
  olmoe               ,1   ,any     ,MUL+ADD                     ,      4
 diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
-index 2b41b0b..3667c57 100644
+index 97da2d4..8093e58 100644
 --- a/tests/test-llama-archs.cpp
 +++ b/tests/test-llama-archs.cpp
-@@ -426,6 +426,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
+@@ -427,6 +427,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
          n_layer = 3;
      } else if (arch == LLM_ARCH_METIS16) {
          n_layer = 4; // 2 passes over 2 physical layers, one attention and one Mamba-2
@@ -1377,7 +1377,7 @@ index 2b41b0b..3667c57 100644
      } else if (arch == LLM_ARCH_CHAMELEON) {
          n_vocab = 10240;
      } else if (arch == LLM_ARCH_QWEN3TTS) {
-@@ -447,6 +449,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
+@@ -448,6 +450,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
      uint32_t n_head_kv = n_head;
      if (arch == LLM_ARCH_QWEN3) {
          n_head_kv = 1; // MQA coverage
@@ -1386,7 +1386,7 @@ index 2b41b0b..3667c57 100644
      } else if (arch == LLM_ARCH_MUSE_GLIMMER || arch == LLM_ARCH_MUSE_SPARK || arch == LLM_ARCH_AFMOE || arch == LLM_ARCH_MAION_CODER ||
              arch == LLM_ARCH_BIENENELFE1 || arch == LLM_ARCH_LIMITE || arch == LLM_ARCH_GEMMA4 || arch == LLM_ARCH_RICURSIVE ||
              arch == LLM_ARCH_ZAYA1 || arch == LLM_ARCH_MINICPM5_MOE || arch == LLM_ARCH_AION) {
-@@ -540,12 +544,14 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
+@@ -541,12 +545,14 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
          } else {
              ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT_KV, n_head_per_layer);
          }
@@ -1403,7 +1403,7 @@ index 2b41b0b..3667c57 100644
          }
          ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT, n_head);
          ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT_KV, n_head_kv_per_layer);
-@@ -953,6 +959,16 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
+@@ -975,6 +981,16 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
          gguf_set_arr_data(ret.get(), llama_arch_kv_name(arch, LLM_KV_ATTENTION_RECURRENT_LAYERS).c_str(), GGUF_TYPE_BOOL, recr.data(), recr.size());
      }
  
@@ -1420,7 +1420,7 @@ index 2b41b0b..3667c57 100644
      if (arch == LLM_ARCH_LIMITE) {
          ms.add_kv(LLM_KV_ATTENTION_SCALE,             0.1f);
          ms.add_kv(LLM_KV_ATTENTION_XSA_EPS,           1e-4f);
-@@ -1096,7 +1112,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
+@@ -1118,7 +1134,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
      ms.add_kv(LLM_KV_SSM_CONV_KERNEL,           uint32_t(arch == LLM_ARCH_ZAYA1 ? 2 : 4)); // ZAYA CCA convs have kernel 2
      ms.add_kv(LLM_KV_SSM_STATE_SIZE,            uint32_t(128));
      ms.add_kv(LLM_KV_SSM_TIME_STEP_RANK,        n_head);
@@ -1429,7 +1429,7 @@ index 2b41b0b..3667c57 100644
      if (arch == LLM_ARCH_NEMOCHONK) {
          std::vector<uint32_t> kv(n_layer), ff(n_layer), ff_exp(n_layer);
          kv[1] = 1;
-@@ -1423,6 +1439,7 @@ static bool moe_mandatory(const llm_arch arch) {
+@@ -1449,6 +1465,7 @@ static bool moe_mandatory(const llm_arch arch) {
      switch (arch) {
          case LLM_ARCH_FLINT:
          case LLM_ARCH_ZAYA1:

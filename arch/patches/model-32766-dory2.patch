@@ -82,7 +82,7 @@ index f466d76..78749e8 100644
  `llama.cpp` can also run models you have downloaded locally to your filesystem.
  
 diff --git a/docs/ops.md b/docs/ops.md
-index 57c270c..92a081d 100644
+index ea0c0a7..493d9a5 100644
 --- a/docs/ops.md
 +++ b/docs/ops.md
 @@ -51,7 +51,7 @@ Legend:
@@ -450,10 +450,10 @@ index b782ac2..eef6485 100644
                  }
                  switch (op->src[0]->type) {
 diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
-index 95634f9..5aeb904 100644
+index 99b5f61..6e38f72 100644
 --- a/ggml/src/ggml-cuda/fusion.cu
 +++ b/ggml/src/ggml-cuda/fusion.cu
-@@ -457,11 +457,12 @@ static int ggml_cuda_try_gdn_cache_fusion(
+@@ -541,11 +541,12 @@ static int ggml_cuda_try_gdn_cache_fusion(
      }
  
      const ggml_tensor * src_v     = gdn->src[2];
@@ -716,10 +716,10 @@ index 380f9a8..03d1b5c 100644
          }
          return;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 760a7d9..9c0c597 100644
+index f215507..ef6ff07 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -4115,7 +4115,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -4114,7 +4114,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
              }
              return true;
          case GGML_OP_GATED_DELTA_NET:
@@ -731,7 +731,7 @@ index 760a7d9..9c0c597 100644
              return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
                  op->src[2]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index bc07848..fb3da60 100644
+index 1b1e2ee..58f6ba6 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
 @@ -780,16 +780,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_gated_delta_net(
@@ -755,10 +755,10 @@ index bc07848..fb3da60 100644
      snprintf(base, 256, "kernel_gated_delta_net_%s_%d", ggml_type_name(op->src[0]->type), nsg);
      snprintf(name, 256, "%s_ne20=%d_ne30=%d_K=%d_rep=%d", base, ne20, ne30, K, replay ? 1 : 0);
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index b2fc841..c9083f1 100644
+index e2d0bcc..6c14ea8 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -2051,8 +2051,12 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
+@@ -2052,8 +2052,12 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
          case GGML_OP_RWKV_WKV6:
          case GGML_OP_RWKV_WKV7:
              return true;
@@ -774,7 +774,7 @@ index b2fc841..c9083f1 100644
              return has_simdgroup_reduction && op->src[0]->type == GGML_TYPE_F32;
          case GGML_OP_MUL_MAT:
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
-index d66b8b6..271e32e 100644
+index 40b4b17..f3e9e7b 100644
 --- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 @@ -284,7 +284,7 @@ static bool ggml_metal_fusion_check_gdn_cache(
@@ -900,7 +900,7 @@ index 9ff564a..378e31c 100644
      struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
  
 diff --git a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
-index 1d4eb9b..bffbd3b 100644
+index d6e855d..f3de090 100644
 --- a/gguf-py/gguf/constants.py
 +++ b/gguf-py/gguf/constants.py
 @@ -106,6 +106,15 @@ class Keys:
@@ -927,7 +927,7 @@ index 1d4eb9b..bffbd3b 100644
          CONV_KERNEL    = "{arch}.ssm.conv_kernel"
          DECAY_MIN      = "{arch}.ssm.decay_min"
          INNER_SIZE     = "{arch}.ssm.inner_size"
-@@ -811,6 +821,7 @@ class MODEL_ARCH(IntEnum):
+@@ -823,6 +833,7 @@ class MODEL_ARCH(IntEnum):
      INKLING2         = auto()
      INKLING2_LOOP    = auto()
      DOMYN_EDGE       = auto()
@@ -935,7 +935,7 @@ index 1d4eb9b..bffbd3b 100644
  
  
  class VISION_PROJECTOR_TYPE(IntEnum):
-@@ -829,6 +840,22 @@ class VISION_PROJECTOR_TYPE(IntEnum):
+@@ -841,6 +852,22 @@ class VISION_PROJECTOR_TYPE(IntEnum):
  
  
  class MODEL_TENSOR(IntEnum):
@@ -958,7 +958,7 @@ index 1d4eb9b..bffbd3b 100644
      TOKEN_EMBD           = auto()
      TOKEN_EMBD_NORM      = auto()
      TOKEN_EMBD_PROJ      = auto()
-@@ -1862,6 +1889,7 @@ MODEL_ARCH_NAMES: dict[MODEL_ARCH, str] = {
+@@ -1889,6 +1916,7 @@ MODEL_ARCH_NAMES: dict[MODEL_ARCH, str] = {
      MODEL_ARCH.INKLING2:         "inkling2",
      MODEL_ARCH.INKLING2_LOOP:    "inkling2_loop",
      MODEL_ARCH.DOMYN_EDGE:       "domynedge",
@@ -966,7 +966,7 @@ index 1d4eb9b..bffbd3b 100644
  }
  
  VISION_PROJECTOR_TYPE_NAMES: dict[VISION_PROJECTOR_TYPE, str] = {
-@@ -1878,6 +1906,22 @@ VISION_PROJECTOR_TYPE_NAMES: dict[VISION_PROJECTOR_TYPE, str] = {
+@@ -1905,6 +1933,22 @@ VISION_PROJECTOR_TYPE_NAMES: dict[VISION_PROJECTOR_TYPE, str] = {
  }
  
  TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
@@ -989,7 +989,7 @@ index 1d4eb9b..bffbd3b 100644
      MODEL_TENSOR.TOKEN_EMBD:                "token_embd",
      MODEL_TENSOR.TOKEN_EMBD_NORM:           "token_embd_norm",
      MODEL_TENSOR.TOKEN_EMBD_PROJ:           "token_embd_proj",
-@@ -2710,6 +2754,41 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
+@@ -2751,6 +2795,41 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
  }
  
  MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
@@ -1032,7 +1032,7 @@ index 1d4eb9b..bffbd3b 100644
          MODEL_TENSOR.V_MMPROJ,
          MODEL_TENSOR.V_MMPROJ_FC,
 diff --git a/gguf-py/gguf/gguf_writer.py b/gguf-py/gguf/gguf_writer.py
-index 4eb537d..a4ec753 100644
+index 41802a3..fb31b70 100644
 --- a/gguf-py/gguf/gguf_writer.py
 +++ b/gguf-py/gguf/gguf_writer.py
 @@ -1048,6 +1048,36 @@ class GGUFWriter:
@@ -1073,7 +1073,7 @@ index 4eb537d..a4ec753 100644
          self.add_uint32(Keys.LLM.NUM_LOOPS.format(arch=self.arch), count)
  
 diff --git a/gguf-py/gguf/tensor_mapping.py b/gguf-py/gguf/tensor_mapping.py
-index 0dc16f2..06c70d4 100644
+index 4cfd14f..60828f0 100644
 --- a/gguf-py/gguf/tensor_mapping.py
 +++ b/gguf-py/gguf/tensor_mapping.py
 @@ -7,6 +7,16 @@ from .constants import MODEL_ARCH, MODEL_TENSOR, MODEL_TENSORS, TENSOR_NAMES
@@ -1093,7 +1093,7 @@ index 0dc16f2..06c70d4 100644
          MODEL_TENSOR.LOOP_GATE_0: ("loop_region_gate_1_0",),
          MODEL_TENSOR.LOOP_GATE_1: ("loop_region_gate_1_1",),
          MODEL_TENSOR.HC_HEAD_READ: ("wide_residual_readout.read_logit",),
-@@ -241,6 +251,13 @@ class TensorNameMap:
+@@ -257,6 +267,13 @@ class TensorNameMap:
      }
  
      block_mappings_cfg: dict[MODEL_TENSOR, tuple[str, ...]] = {
@@ -1107,7 +1107,7 @@ index 0dc16f2..06c70d4 100644
          # Attention norm
          MODEL_TENSOR.ATTN_NORM: (
              "layers.{bid}.mixer_connection.norm",                   # metis16
-@@ -323,6 +340,7 @@ class TensorNameMap:
+@@ -339,6 +356,7 @@ class TensorNameMap:
  
          # Attention query
          MODEL_TENSOR.ATTN_Q: (
@@ -1115,7 +1115,7 @@ index 0dc16f2..06c70d4 100644
              "model.layers.{bid}.self_attn.q_proj",                       # llama-hf nemotron olmoe olmo2 phimoe
              "model.layers.{bid}.attention.q_proj",                       # bailingmoe3
              "layers.{bid}.self_attn.q_proj",                             # embeddinggemma
-@@ -346,6 +364,7 @@ class TensorNameMap:
+@@ -362,6 +380,7 @@ class TensorNameMap:
  
          # Attention key
          MODEL_TENSOR.ATTN_K: (
@@ -1123,7 +1123,7 @@ index 0dc16f2..06c70d4 100644
              "model.layers.{bid}.self_attn.k_proj",                     # llama-hf nemotron olmoe olmo2 phimoe
              "model.layers.{bid}.attention.k_proj",                     # bailingmoe3
              "layers.{bid}.self_attn.k_proj",                           # embeddinggemma
-@@ -370,6 +389,7 @@ class TensorNameMap:
+@@ -386,6 +405,7 @@ class TensorNameMap:
  
          # Attention value
          MODEL_TENSOR.ATTN_V: (
@@ -1131,7 +1131,7 @@ index 0dc16f2..06c70d4 100644
              "model.layers.{bid}.self_attn.v_proj",                       # llama-hf nemotron olmoe olmo2 phimoe
              "model.layers.{bid}.attention.v_proj",                       # bailingmoe3
              "layers.{bid}.self_attn.v_proj",                             # embeddinggemma
-@@ -393,6 +413,7 @@ class TensorNameMap:
+@@ -409,6 +429,7 @@ class TensorNameMap:
  
          # Attention output
          MODEL_TENSOR.ATTN_OUT: (
@@ -1139,7 +1139,7 @@ index 0dc16f2..06c70d4 100644
              "model.lilicorr.layers.{bid}.attn.out_proj",                    # lilicorr
              "gpt_neox.layers.{bid}.attention.dense",                        # gptneox
              "transformer.h.{bid}.attn.c_proj",                              # gpt2 refact qwen jais
-@@ -474,6 +495,7 @@ class TensorNameMap:
+@@ -490,6 +511,7 @@ class TensorNameMap:
          ),
  
          MODEL_TENSOR.ATTN_GATE: (
@@ -1147,7 +1147,7 @@ index 0dc16f2..06c70d4 100644
              "model.layers.{bid}.self_attn.gate_proj", # afmoe muse-glimmer
              "model.layers.{bid}.linear_attn.in_proj_z",  # qwen3.5
              "layers.{bid}.linear_attn.in_proj_z",        # qwen3.5 text
-@@ -742,6 +764,7 @@ class TensorNameMap:
+@@ -758,6 +780,7 @@ class TensorNameMap:
  
          # Feed-forward up
          MODEL_TENSOR.FFN_UP: (
@@ -1155,7 +1155,7 @@ index 0dc16f2..06c70d4 100644
              "model.lilicorr.layers.{bid}.mlp.up_proj",                # lilicorr
              "model.lilicorr.feature_mlp.{bid}.up_proj",               # lilicorr
              "gpt_neox.layers.{bid}.mlp.dense_h_to_4h",                # gptneox
-@@ -992,6 +1015,7 @@ class TensorNameMap:
+@@ -1008,6 +1031,7 @@ class TensorNameMap:
  
          # Feed-forward down
          MODEL_TENSOR.FFN_DOWN: (
@@ -1163,7 +1163,7 @@ index 0dc16f2..06c70d4 100644
              "model.lilicorr.layers.{bid}.mlp.down_proj",              # lilicorr
              "model.lilicorr.feature_mlp.{bid}.down_proj",             # lilicorr
              "gpt_neox.layers.{bid}.mlp.dense_4h_to_h",                # gptneox
-@@ -1207,6 +1231,7 @@ class TensorNameMap:
+@@ -1223,6 +1247,7 @@ class TensorNameMap:
          ),
  
          MODEL_TENSOR.SSM_CONV1D: (
@@ -1171,7 +1171,7 @@ index 0dc16f2..06c70d4 100644
              "model.layers.{bid}.conv1d",               # mamba-hf
              "backbone.layers.{bid}.mixer.conv1d",      # mamba
              "model.layers.{bid}.mamba.conv1d",         # jamba falcon-h1 granite-hybrid
-@@ -1224,6 +1249,7 @@ class TensorNameMap:
+@@ -1240,6 +1265,7 @@ class TensorNameMap:
          ),
  
          MODEL_TENSOR.SSM_DT: (
@@ -1179,7 +1179,7 @@ index 0dc16f2..06c70d4 100644
              "layers.{bid}.mixer.impl.mixer.dt_bias",    # metis16
              "model.layers.{bid}.dt_proj",               # mamba-hf
              "backbone.layers.{bid}.mixer.dt_proj",      # mamba
-@@ -1242,6 +1268,7 @@ class TensorNameMap:
+@@ -1258,6 +1284,7 @@ class TensorNameMap:
          ),
  
          MODEL_TENSOR.SSM_A: (
@@ -1187,7 +1187,7 @@ index 0dc16f2..06c70d4 100644
              "layers.{bid}.mixer.impl.mixer.A_log",    # metis16
              "model.layers.{bid}.A_log",               # mamba-hf
              "backbone.layers.{bid}.mixer.A_log",      # mamba
-@@ -1274,6 +1301,7 @@ class TensorNameMap:
+@@ -1290,6 +1317,7 @@ class TensorNameMap:
          ),
  
          MODEL_TENSOR.SSM_NORM: (
@@ -1195,7 +1195,7 @@ index 0dc16f2..06c70d4 100644
              "layers.{bid}.mixer.impl.mixer.norm",   # metis16
              "model.layers.{bid}.mamba.norm",        # falcon-h1 granite-hybrid
              "model.layers.{bid}.linear_attn.norm",  # qwen3next
-@@ -1284,6 +1312,7 @@ class TensorNameMap:
+@@ -1300,6 +1328,7 @@ class TensorNameMap:
          ),
  
          MODEL_TENSOR.SSM_OUT: (
@@ -1203,7 +1203,7 @@ index 0dc16f2..06c70d4 100644
              "model.layers.{bid}.out_proj",               # mamba-hf
              "backbone.layers.{bid}.mixer.out_proj",      # mamba
              "model.layers.{bid}.mamba.out_proj",         # jamba falcon-h1 granite-hybrid
-@@ -1294,6 +1323,7 @@ class TensorNameMap:
+@@ -1310,6 +1339,7 @@ class TensorNameMap:
          ),
  
          MODEL_TENSOR.SSM_ALPHA: (
@@ -1211,7 +1211,7 @@ index 0dc16f2..06c70d4 100644
              "model.layers.{bid}.linear_attn.in_proj_a",  # qwen3.5
              "layers.{bid}.linear_attn.in_proj_a",        # qwen3.5 text
          ),
-@@ -1322,6 +1352,7 @@ class TensorNameMap:
+@@ -1338,6 +1368,7 @@ class TensorNameMap:
              "model.layers.{bid}.self_attn.f_b_proj",
          ),
          MODEL_TENSOR.SSM_BETA: (
@@ -1220,10 +1220,10 @@ index 0dc16f2..06c70d4 100644
              "layers.{bid}.linear_attn.in_proj_b",        # qwen3.5 text
              "model.layers.{bid}.self_attn.b_proj",       # Kimi Linear
 diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
-index bfd0b65..6a1bec2 100644
+index ec970be..1e0c380 100644
 --- a/src/llama-arch.cpp
 +++ b/src/llama-arch.cpp
-@@ -199,6 +199,7 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
+@@ -200,6 +200,7 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
      { LLM_ARCH_INKLING2,         "inkling2"         },
      { LLM_ARCH_INKLING2_LOOP,    "inkling2_loop"    },
      { LLM_ARCH_DOMYN_EDGE,       "domynedge"        },
@@ -1231,7 +1231,7 @@ index bfd0b65..6a1bec2 100644
      { LLM_ARCH_UNKNOWN,          "(unknown)"        },
  };
  
-@@ -295,6 +296,16 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
+@@ -296,6 +297,16 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
      { LLM_KV_TOKEN_SHIFT_COUNT,                 "%s.token_shift_count"                 },
      { LLM_KV_INTERLEAVE_MOE_LAYER_STEP,         "%s.interleave_moe_layer_step"         },
      { LLM_KV_FULL_ATTENTION_INTERVAL,           "%s.full_attention_interval"           },
@@ -1248,7 +1248,7 @@ index bfd0b65..6a1bec2 100644
      { LLM_KV_NUM_LOOPS,                         "%s.num_loops"                         },
      { LLM_KV_SKIP_LOOP_FINAL_NORM,              "%s.skip_loop_final_norm"              },
      { LLM_KV_HRM_LAYERS_PER_STACK,              "%s.hrm.layers_per_stack"              },
-@@ -702,6 +713,21 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
+@@ -713,6 +724,21 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
      { LLM_TENSOR_DECISION_QUERY_MLP,                     "decision.query_mlp" },
      { LLM_TENSOR_ENC_OUTPUT_NORM,                        "enc.output_norm" },
      { LLM_TENSOR_FFN_GATE_INP_SHEXP,                     "blk.%d.ffn_gate_inp_shexp" },
@@ -1270,7 +1270,7 @@ index bfd0b65..6a1bec2 100644
      { LLM_TENSOR_SSM_A_NOSCAN,                           "blk.%d.ssm_a" },
      { LLM_TENSOR_SSM_CONV1D,                             "blk.%d.ssm_conv1d" },
      { LLM_TENSOR_SSM_DT,                                 "blk.%d.ssm_dt" },
-@@ -1165,6 +1191,21 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
+@@ -1193,6 +1219,21 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
      {LLM_TENSOR_FFN_ACT,                    {LLM_TENSOR_LAYER_REPEATING, GGML_OP_DIV}},
      {LLM_TENSOR_SSM_CONV1D,                 {LLM_TENSOR_LAYER_REPEATING, GGML_OP_SSM_CONV}},
      {LLM_TENSOR_SSM_A,                      {LLM_TENSOR_LAYER_REPEATING, GGML_OP_SSM_SCAN}},
@@ -1292,7 +1292,7 @@ index bfd0b65..6a1bec2 100644
      {LLM_TENSOR_SSM_A_NOSCAN,               {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}}, // a version of SSM_A used for MUL instead of SSM_SCAN
      {LLM_TENSOR_SSM_DT_NORM,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
      {LLM_TENSOR_SSM_B_NORM,                 {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
-@@ -1523,6 +1564,7 @@ bool llm_arch_is_recurrent(const llm_arch & arch) {
+@@ -1568,6 +1609,7 @@ bool llm_arch_is_recurrent(const llm_arch & arch) {
  
  bool llm_arch_is_hybrid(const llm_arch & arch) {
      switch (arch) {
@@ -1300,7 +1300,7 @@ index bfd0b65..6a1bec2 100644
          case LLM_ARCH_JAMBA:
          case LLM_ARCH_FALCON_H1:
          case LLM_ARCH_PLAMO2:
-@@ -1619,6 +1661,7 @@ bool llm_arch_supports_mixed_batch(const llm_arch & arch) {
+@@ -1665,6 +1707,7 @@ bool llm_arch_supports_mixed_batch(const llm_arch & arch) {
  
  bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
      switch (arch) {
@@ -1308,7 +1308,7 @@ index bfd0b65..6a1bec2 100644
          case LLM_ARCH_QUARK:  // the value residual mixes all KV heads of layer 0 into the values of every layer
          case LLM_ARCH_APERTUS:
          case LLM_ARCH_CLOVER_MOE:
-@@ -1703,6 +1746,7 @@ bool llm_arch_mmid_down_bf16(const llm_arch & arch) {
+@@ -1750,6 +1793,7 @@ bool llm_arch_mmid_down_bf16(const llm_arch & arch) {
  
  bool llama_arch_supports_save(llm_arch arch) {
      switch (arch) {
@@ -1317,10 +1317,10 @@ index bfd0b65..6a1bec2 100644
          case LLM_ARCH_GEMMA3N:
          case LLM_ARCH_BITNET:
 diff --git a/src/llama-arch.h b/src/llama-arch.h
-index 4c55e72..c1f30fd 100644
+index a6eaa8a..88e4e82 100644
 --- a/src/llama-arch.h
 +++ b/src/llama-arch.h
-@@ -203,6 +203,7 @@ enum llm_arch {
+@@ -204,6 +204,7 @@ enum llm_arch {
      LLM_ARCH_INKLING2,
      LLM_ARCH_INKLING2_LOOP,
      LLM_ARCH_DOMYN_EDGE,
@@ -1328,7 +1328,7 @@ index 4c55e72..c1f30fd 100644
      LLM_ARCH_UNKNOWN,
  };
  
-@@ -299,6 +300,16 @@ enum llm_kv {
+@@ -300,6 +301,16 @@ enum llm_kv {
      LLM_KV_TOKEN_SHIFT_COUNT,
      LLM_KV_INTERLEAVE_MOE_LAYER_STEP,
      LLM_KV_FULL_ATTENTION_INTERVAL,
@@ -1345,7 +1345,7 @@ index 4c55e72..c1f30fd 100644
      LLM_KV_NUM_LOOPS,
      LLM_KV_SKIP_LOOP_FINAL_NORM,
      LLM_KV_HRM_LAYERS_PER_STACK,
-@@ -717,6 +728,21 @@ enum llm_tensor {
+@@ -728,6 +739,21 @@ enum llm_tensor {
      LLM_TENSOR_SSM_DT,
      LLM_TENSOR_SSM_DT_NORM,
      LLM_TENSOR_SSM_A,
@@ -1393,7 +1393,7 @@ index fcaef3f..43e5928 100644
      float    ssm_decay_min = 0.0f;
      float    ssm_norm_eps = 0.0f; // 0 = use f_norm_rms_eps
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index de84239..3667eb3 100644
+index 2ad84fe..64532ae 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -41,6 +41,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
@@ -1405,7 +1405,7 @@ index de84239..3667eb3 100644
          case LLM_ARCH_LLAMA:
              return new llama_model_llama(params);
          case LLM_ARCH_LLAMA4:
-@@ -1888,6 +1890,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1891,6 +1893,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
  
      // Place each set of weights once. Extra KV slots reuse the original layer and device.
      const int n_layer_all = llama_model_n_layer_offload(this);
@@ -1413,7 +1413,7 @@ index de84239..3667eb3 100644
      const int n_gpu_layers = this->n_gpu_layers();
  
      const bool use_mmap_buffer = true;
-@@ -1971,8 +1974,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1974,8 +1977,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
          splits[i] = split_sum != 0.0f ? splits[i] / split_sum : float(i + 1) / n_devices();
      }
  
@@ -1424,7 +1424,7 @@ index de84239..3667eb3 100644
      auto get_layer_buft_list = [&](int il) -> llama_model::impl::layer_dev {
          const bool is_swa = il < n_layer_all && hparams.is_swa(il);
          if (il < i_gpu_start || (il - i_gpu_start) >= act_gpu_layers) {
-@@ -1990,13 +1993,14 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1993,13 +1996,14 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
      pimpl->dev_input = { cpu_dev, &pimpl->cpu_buft_list };
  
      // assign the repeating layers to the devices according to the splits
@@ -1442,7 +1442,7 @@ index de84239..3667eb3 100644
  
      const auto TENSOR_NOT_REQUIRED = llama_model_loader::TENSOR_NOT_REQUIRED;
  
-@@ -2016,10 +2020,18 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2019,10 +2023,18 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
          // call the per-model loading function
          load_arch_tensors(ml);
  
@@ -1464,7 +1464,7 @@ index de84239..3667eb3 100644
                  layer.k_cache_s = create_tensor(tn(LLM_TENSOR_ATTN_K, "k_scale", i), {1}, TENSOR_NOT_REQUIRED);
                  layer.v_cache_s = create_tensor(tn(LLM_TENSOR_ATTN_V, "v_scale", i), {1}, TENSOR_NOT_REQUIRED);
  
-@@ -2181,7 +2193,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2184,7 +2196,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
      }
  
      if (llama_supports_gpu_offload()) {
@@ -1473,7 +1473,7 @@ index de84239..3667eb3 100644
  
          int n_repeating = n_gpu;
          if (n_repeating > 0) {
-@@ -2190,8 +2202,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2193,8 +2205,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
          }
          LLAMA_LOG_INFO("%s: offloading %d repeating layers to GPU\n", __func__, n_repeating);
  
@@ -1484,7 +1484,7 @@ index de84239..3667eb3 100644
  
          LLAMA_LOG_INFO("%s: offloaded %d/%d layers to GPU\n", __func__, std::min(n_gpu_layers, max_offloadable_layers), max_backend_supported_layers);
      }
-@@ -2953,7 +2965,7 @@ void llama_model::print_info() const {
+@@ -2956,7 +2968,7 @@ void llama_model::print_info() const {
  }
  
  ggml_backend_dev_t llama_model::dev_layer(int il) const {
@@ -1493,7 +1493,7 @@ index de84239..3667eb3 100644
  }
  
  ggml_backend_dev_t llama_model::dev_output() const {
-@@ -3002,7 +3014,7 @@ static ggml_backend_buffer_type_t select_buft(const buft_list_t & buft_list, con
+@@ -3005,7 +3017,7 @@ static ggml_backend_buffer_type_t select_buft(const buft_list_t & buft_list, con
  
  ggml_backend_buffer_type_t llama_model::select_buft(int il) const {
      return ::select_buft(
@@ -1502,7 +1502,7 @@ index de84239..3667eb3 100644
              [&](ggml_context * ctx) {
                  ggml_tensor * cur = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, hparams.n_embd);
                  ggml_tensor * layer_dir = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, hparams.n_embd);
-@@ -3361,11 +3373,11 @@ int32_t llama_model_n_embd_nextn(const llama_model * model) {
+@@ -3364,11 +3376,11 @@ int32_t llama_model_n_embd_nextn(const llama_model * model) {
  }
  
  int32_t llama_model_n_layer(const llama_model * model) {
@@ -1516,7 +1516,7 @@ index de84239..3667eb3 100644
  }
  
  int32_t llama_model_n_layer_nextn(const llama_model * model) {
-@@ -3445,6 +3457,7 @@ std::vector<float> llama_model_decision_calibration(const struct llama_model * m
+@@ -3448,6 +3460,7 @@ std::vector<float> llama_model_decision_calibration(const struct llama_model * m
  llama_rope_type llama_model_rope_type(const llama_model * model) {
      switch (model->arch) {
          // these models do not use RoPE
@@ -1927,7 +1927,7 @@ index 0000000..ffc95e5
 +    return build_lora_mm(l.ssm_out, out);
 +}
 diff --git a/src/models/models.h b/src/models/models.h
-index 8a27c7a..231fee6 100644
+index 60c9065..c16cf08 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
 @@ -169,6 +169,51 @@ struct llm_build_rwkv7_base : public llm_graph_context {
@@ -1982,21 +1982,11 @@ index 8a27c7a..231fee6 100644
  struct llama_model_llama : public llama_model_base {
      llama_model_llama(const struct llama_model_params & params) : llama_model_base(params) {}
      void load_arch_hparams(llama_model_loader & ml) override;
-diff --git a/src/models/moshi.cpp b/src/models/moshi.cpp
-index 9a729b7..504f20c 100644
---- a/src/models/moshi.cpp
-+++ b/src/models/moshi.cpp
-@@ -1,4 +1,5 @@
- #include "models.h"
-+#include "llama-kv-cache.h"
- 
- // backbone of the Moshi family (e.g. Hibiki): one position per audio frame, the input rows (text + audio codes)
- // are built by mtmd, the head predicts the next text token. Every layer attends to the same sliding window, see create_memory().
 diff --git a/tests/test-backend-ops/fusion.cpp b/tests/test-backend-ops/fusion.cpp
-index cc11531..38ca145 100644
+index f178c38..23c10ed 100644
 --- a/tests/test-backend-ops/fusion.cpp
 +++ b/tests/test-backend-ops/fusion.cpp
-@@ -2351,6 +2351,7 @@ struct test_gated_delta_net_cache_fusion : public test_case {
+@@ -2366,6 +2366,7 @@ struct test_gated_delta_net_cache_fusion : public test_case {
  
      const int64_t head_count;
      const int64_t head_size;
@@ -2004,7 +1994,7 @@ index cc11531..38ca145 100644
      const int64_t n_seq_tokens;
      const int64_t n_seqs;
      const bool    kda;
-@@ -2367,6 +2368,9 @@ struct test_gated_delta_net_cache_fusion : public test_case {
+@@ -2382,6 +2383,9 @@ struct test_gated_delta_net_cache_fusion : public test_case {
          if (n_slots > 0) {
              s += "," + VAR_TO_STR(n_slots);
          }
@@ -2014,7 +2004,7 @@ index cc11531..38ca145 100644
          return s;
      }
  
-@@ -2379,24 +2383,25 @@ struct test_gated_delta_net_cache_fusion : public test_case {
+@@ -2394,24 +2398,25 @@ struct test_gated_delta_net_cache_fusion : public test_case {
  
      test_gated_delta_net_cache_fusion(ggml_type type = GGML_TYPE_F32,
              int64_t head_count = 4, int64_t head_size = 32, int64_t n_seq_tokens = 2, int64_t n_seqs = 1,
@@ -2046,7 +2036,7 @@ index cc11531..38ca145 100644
          ggml_tensor * g     = ggml_new_tensor_4d(ctx, type, g_ne0, H_v, n_seq_tokens, n_seqs);
          ggml_tensor * beta  = ggml_new_tensor_4d(ctx, type, 1, H_v, n_seq_tokens, n_seqs);
          ggml_set_name(g,     "g");
-@@ -2410,9 +2415,9 @@ struct test_gated_delta_net_cache_fusion : public test_case {
+@@ -2425,9 +2430,9 @@ struct test_gated_delta_net_cache_fusion : public test_case {
              ggml_set_name(s_copy,      "s_copy");
              ggml_tensor * states_all  = ggml_get_rows(ctx, state_cache, s_copy);
              ggml_tensor * states_view = ggml_view_2d(ctx, states_all, D, n_seqs, states_all->nb[1], 0);
@@ -2058,7 +2048,7 @@ index cc11531..38ca145 100644
          }
          ggml_set_name(state, "state");
  
-@@ -2468,11 +2473,12 @@ struct test_gated_delta_net_cache_fusion : public test_case {
+@@ -2483,11 +2488,12 @@ struct test_gated_delta_net_cache_fusion : public test_case {
  
      uint64_t op_flops(ggml_tensor * t) override {
          GGML_UNUSED(t);
@@ -2072,7 +2062,7 @@ index cc11531..38ca145 100644
      }
  
      void initialize_tensors(ggml_context * ctx) override {
-@@ -5269,6 +5275,7 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
+@@ -5349,6 +5355,7 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
      test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 32,   8, 1));
      test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 64,   1, 1, false, 4));
      test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 64,  64, 1, false, 4));
@@ -2081,10 +2071,10 @@ index cc11531..38ca145 100644
  #ifdef _MSC_VER
  #pragma optimize("", on)
 diff --git a/tests/test-backend-ops/recurrent.cpp b/tests/test-backend-ops/recurrent.cpp
-index 5eaf306..50cd6e0 100644
+index 6b7ecbd..66cf000 100644
 --- a/tests/test-backend-ops/recurrent.cpp
 +++ b/tests/test-backend-ops/recurrent.cpp
-@@ -202,6 +202,7 @@ struct test_gated_delta_net : public test_case {
+@@ -209,6 +209,7 @@ struct test_gated_delta_net : public test_case {
  
      const int64_t head_count;
      const int64_t head_size;
@@ -2092,7 +2082,7 @@ index 5eaf306..50cd6e0 100644
      const int64_t n_seq_tokens;
      const int64_t n_seqs;
      const int     v_repeat;
-@@ -221,6 +222,9 @@ struct test_gated_delta_net : public test_case {
+@@ -229,6 +230,9 @@ struct test_gated_delta_net : public test_case {
          if (g_min != -20.0f) {
              s += "," + VAR_TO_STR(g_min);
          }
@@ -2102,18 +2092,18 @@ index 5eaf306..50cd6e0 100644
          if (type_qkv != type) {
              s += "," + VAR_TO_STR(type_qkv);
          }
-@@ -237,8 +241,8 @@ struct test_gated_delta_net : public test_case {
+@@ -248,8 +252,8 @@ struct test_gated_delta_net : public test_case {
      test_gated_delta_net(ggml_type type = GGML_TYPE_F32,
              int64_t head_count = 4, int64_t head_size = 16, int64_t n_seq_tokens = 1, int64_t n_seqs = 1,
              int v_repeat = 1, bool permuted = false, bool kda = false, bool correlated = false, bool padded_v = false, bool padded_q = false, bool permuted_k = false, float g_min = -20.0f,
--            ggml_type type_qkv = GGML_TYPE_F32)
+-            ggml_type type_qkv = GGML_TYPE_F32, bool offset_qkv = false)
 -        : type(type), head_count(head_count), head_size(head_size), n_seq_tokens(n_seq_tokens), n_seqs(n_seqs),
-+            ggml_type type_qkv = GGML_TYPE_F32, int64_t key_size = 0)
++            ggml_type type_qkv = GGML_TYPE_F32, bool offset_qkv = false, int64_t key_size = 0)
 +        : type(type), head_count(head_count), head_size(head_size), key_size(key_size ? key_size : head_size), n_seq_tokens(n_seq_tokens), n_seqs(n_seqs),
            v_repeat(v_repeat), permuted(permuted), kda(kda), correlated(correlated), padded_v(padded_v), padded_q(padded_q), permuted_k(permuted_k), g_min(g_min),
-           type_qkv(type_qkv) {}
+           type_qkv(type_qkv), offset_qkv(offset_qkv) {}
  
-@@ -249,8 +253,8 @@ struct test_gated_delta_net : public test_case {
+@@ -265,8 +269,8 @@ struct test_gated_delta_net : public test_case {
          if (permuted) {
              // create with dims 1 and 2 swapped, then permute back to get non-contiguous layout
              // l2_norm below makes q and k contiguous again, so only v keeps this layout
@@ -2124,7 +2114,7 @@ index 5eaf306..50cd6e0 100644
              v = ggml_new_tensor_4d(ctx, type_qkv, head_size + padded_v, n_seq_tokens, head_count * v_repeat, n_seqs);
              ggml_set_name(q, "q");
              ggml_set_name(k, "k");
-@@ -259,8 +263,8 @@ struct test_gated_delta_net : public test_case {
+@@ -275,8 +279,8 @@ struct test_gated_delta_net : public test_case {
              k = ggml_permute(ctx, k, 0, 2, 1, 3);
              v = ggml_permute(ctx, v, 0, 2, 1, 3);
          } else {
@@ -2135,7 +2125,7 @@ index 5eaf306..50cd6e0 100644
              v = ggml_new_tensor_4d(ctx, type_qkv, head_size + padded_v, head_count * v_repeat, n_seq_tokens, n_seqs);
              ggml_set_name(q, "q");
              ggml_set_name(k, "k");
-@@ -270,10 +274,10 @@ struct test_gated_delta_net : public test_case {
+@@ -286,10 +290,10 @@ struct test_gated_delta_net : public test_case {
              v = ggml_view_4d(ctx, v, head_size, head_count * v_repeat, n_seq_tokens, n_seqs, v->nb[1], v->nb[2], v->nb[3], 0);
          }
  
@@ -2148,7 +2138,7 @@ index 5eaf306..50cd6e0 100644
          ggml_set_name(g,     "g");
          ggml_set_name(beta,  "beta");
          ggml_set_name(state, "state");
-@@ -286,12 +290,12 @@ struct test_gated_delta_net : public test_case {
+@@ -302,12 +306,12 @@ struct test_gated_delta_net : public test_case {
          }
          // Set layouts after normalization, which produces contiguous tensors.
          if (padded_q) {
@@ -2164,7 +2154,7 @@ index 5eaf306..50cd6e0 100644
              k_permuted = ggml_permute(ctx, k_permuted, 0, 2, 1, 3);
              k = ggml_cpy(ctx, k, k_permuted);
          }
-@@ -327,6 +331,7 @@ struct test_gated_delta_net : public test_case {
+@@ -348,6 +352,7 @@ struct test_gated_delta_net : public test_case {
  struct test_gated_delta_net_replay : public test_case {
      const int64_t head_count; // k heads
      const int64_t head_size;
@@ -2172,7 +2162,7 @@ index 5eaf306..50cd6e0 100644
      const int64_t n_seq_tokens;
      const int64_t n_seqs;
      const int     v_repeat;
-@@ -341,6 +346,9 @@ struct test_gated_delta_net_replay : public test_case {
+@@ -362,6 +367,9 @@ struct test_gated_delta_net_replay : public test_case {
          if (type_qkv != GGML_TYPE_F32) {
              s += "," + VAR_TO_STR(type_qkv);
          }
@@ -2182,7 +2172,7 @@ index 5eaf306..50cd6e0 100644
          return s;
      }
  
-@@ -352,24 +360,24 @@ struct test_gated_delta_net_replay : public test_case {
+@@ -373,24 +381,24 @@ struct test_gated_delta_net_replay : public test_case {
      }
  
      test_gated_delta_net_replay(int64_t head_count = 4, int64_t head_size = 32, int64_t n_seq_tokens = 4, int64_t n_seqs = 1,
@@ -2214,7 +2204,7 @@ index 5eaf306..50cd6e0 100644
          ggml_tensor * pv    = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, S,  H,   n_pend,     n_seqs);
          ggml_tensor * pgb   = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, g0, H,   2*n_pend,   n_seqs);
          ggml_tensor * n_rep = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_seqs);
-@@ -388,16 +396,16 @@ struct test_gated_delta_net_replay : public test_case {
+@@ -409,16 +417,16 @@ struct test_gated_delta_net_replay : public test_case {
              k = ggml_cast(ctx, k, type_qkv);
          }
  
@@ -2234,14 +2224,14 @@ index 5eaf306..50cd6e0 100644
  
          for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
              if (ggml_is_view_op(t->op)) { continue; }
-@@ -650,6 +658,25 @@ void add_eval_cases_recurrent(std::vector<std::unique_ptr<test_case>> & test_cas
+@@ -683,6 +691,25 @@ void add_eval_cases_recurrent(std::vector<std::unique_ptr<test_case>> & test_cas
      test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 64,  33, 1, 1, false, true));
      test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 64, 100, 1, 1, false, true));
  
 +    // Rectangular state: decode, prefill, head broadcasting and strides.
 +    for (ggml_type type_qkv : { GGML_TYPE_F32, GGML_TYPE_BF16 }) {
-+        test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 32,  1, 1, 1, false, false, false, false, false, false, -20.0f, type_qkv, 64));
-+        test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 2, 32, 65, 2, 2, true,  false, false, true,  false, false, -20.0f, type_qkv, 64));
++        test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 32,  1, 1, 1, false, false, false, false, false, false, -20.0f, type_qkv, false, 64));
++        test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 2, 32, 65, 2, 2, true,  false, false, true,  false, false, -20.0f, type_qkv, false, 64));
 +
 +        for (bool keep : { false, true }) {
 +            test_cases.emplace_back(new test_gated_delta_net_replay(2, 32, 4, 2, 2, false, 4, keep, type_qkv, 64));
@@ -2250,27 +2240,27 @@ index 5eaf306..50cd6e0 100644
 +    }
 +
 +    // Three recurrent updates per token, with the Dory head count and state dimensions.
-+    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 96, 32, 3, 1, 1, false, false, false, false, false, false, -20.0f, GGML_TYPE_F32, 64));
++    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 96, 32, 3, 1, 1, false, false, false, false, false, false, -20.0f, GGML_TYPE_F32, false, 64));
 +
 +    // Shapes without a device kernel must be rejected by supports_op.
-+    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 32, 3, 1, 1, false, true, false, false, false, false, -20.0f, GGML_TYPE_F32, 64));
-+    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 64, 3, 1, 1, false, false, false, false, false, false, -20.0f, GGML_TYPE_F32, 32));
-+    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 64, 3, 1, 1, false, false, false, false, false, false, -20.0f, GGML_TYPE_BF16, 32));
++    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 32, 3, 1, 1, false, true, false, false, false, false, -20.0f, GGML_TYPE_F32, false, 64));
++    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 64, 3, 1, 1, false, false, false, false, false, false, -20.0f, GGML_TYPE_F32, false, 32));
++    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 64, 3, 1, 1, false, false, false, false, false, false, -20.0f, GGML_TYPE_BF16, false, 32));
 +
      // KDA at D=128: decode, prefill, tails, strides, and snapshots.
      test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 128,   1, 1, 1, false, true));
      test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32,  4, 128,  64, 1, 1, false, true));
-@@ -780,4 +807,8 @@ void add_perf_cases_recurrent(std::vector<std::unique_ptr<test_case>> & test_cas
+@@ -813,4 +840,8 @@ void add_perf_cases_recurrent(std::vector<std::unique_ptr<test_case>> & test_cas
      test_cases.emplace_back(new test_gated_delta_net_replay(16, 128,   1, 1, 3, false, 4, false));
      test_cases.emplace_back(new test_gated_delta_net_replay(16, 128,   4, 1, 3, false, 4, true));
      test_cases.emplace_back(new test_gated_delta_net_replay(16, 128, 512, 1, 3, false, 4, false));
 +
 +    for (int64_t n_seq_tokens : { 3, 192, 1536 }) {
-+        test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 96, 32, n_seq_tokens, 1, 1, false, false, false, false, false, false, -20.0f, GGML_TYPE_F32, 64));
++        test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 96, 32, n_seq_tokens, 1, 1, false, false, false, false, false, false, -20.0f, GGML_TYPE_F32, false, 64));
 +    }
  }
 diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
-index 607da6f..caa6572 100644
+index 80f72c4..eedd874 100644
 --- a/tests/test-llama-archs.cpp
 +++ b/tests/test-llama-archs.cpp
 @@ -8,6 +8,7 @@
@@ -2292,7 +2282,7 @@ index 607da6f..caa6572 100644
          n_layer = 4; // hparams.n_no_rope_layer_step is hard-coded to 4
      } else if (arch == LLM_ARCH_MAION_CODER) {
          n_head = 4;
-@@ -1065,6 +1068,23 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
+@@ -1087,6 +1090,23 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
      ms.add_kv(LLM_KV_ACTIVATION_SITU_LINEAR_BETA, 25.0f);
      ms.add_kv(LLM_KV_KDA_GATE_LOWER_BOUND,        -5.0f);
  
@@ -2316,7 +2306,7 @@ index 607da6f..caa6572 100644
      for (uint32_t il = 0; il < n_layer; il++) {
          ggml_tensor t;
          memset(&t, 0, sizeof(ggml_tensor));
-@@ -1094,7 +1114,7 @@ static llama_model_ptr get_model(
+@@ -1116,7 +1136,7 @@ static llama_model_ptr get_model(
          struct gguf_context * gguf_ctx, FILE * file, const size_t seed, const float stdev,
          const std::vector<ggml_backend_dev_t> & devs,
          const llama_split_mode split_mode = LLAMA_SPLIT_MODE_LAYER,
@@ -2325,7 +2315,7 @@ index 607da6f..caa6572 100644
      GGML_ASSERT((gguf_ctx == nullptr) != (file == nullptr));
      llama_model_params model_params = llama_model_default_params();
      model_params.progress_callback = silent_model_load_progress;
-@@ -1104,6 +1124,7 @@ static llama_model_ptr get_model(
+@@ -1126,6 +1146,7 @@ static llama_model_ptr get_model(
      model_params.split_mode = split_mode;
      model_params.tensor_buft_overrides = tensor_buft_overrides;
      model_params.no_host = no_host;
@@ -2333,7 +2323,7 @@ index 607da6f..caa6572 100644
  
      tensor_data_params tensor_params = { seed, stdev, pos_invariant };
      llama_model_ptr model(gguf_ctx != nullptr ?
-@@ -1564,6 +1585,80 @@ static std::string get_device_label(ggml_backend_dev_t dev) {
+@@ -1586,6 +1607,80 @@ static std::string get_device_label(ggml_backend_dev_t dev) {
      return std::string(desc) + " (" + name + ")";
  }
  
@@ -2414,7 +2404,7 @@ index 607da6f..caa6572 100644
  static int test_backends(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity, const char * target_backend) {
      struct user_data_t {
          struct {
-@@ -1829,6 +1924,11 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
+@@ -1851,6 +1946,11 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                              test_ok = false;
                          }
  

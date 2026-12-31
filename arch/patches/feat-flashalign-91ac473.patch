@@ -626,16 +626,16 @@ index 7173384..eeebe09 100644
 +llama_test(test-flashalign-ownership)
 diff --git a/tests/test-flashalign-output.cpp b/tests/test-flashalign-output.cpp
 new file mode 100644
-index 0000000..0a22bc7
+index 0000000..2abd0ec
 --- /dev/null
 +++ b/tests/test-flashalign-output.cpp
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,117 @@
 +// SPDX-FileCopyrightText: 2026 Aevonix Inc and the respective contributors
 +// SPDX-License-Identifier: AGPL-3.0-only
 +// Commercial licensing: contact@aevonix.com.
 +#include "llama-adapter.h"
 +#include <new>
-+#include "ggml-cpu.h"
++#include "ggml-cpp.h"
 +#include "common.h"
 +#include "speculative.h"
 +#include "server-slot-sched.h"
@@ -690,14 +690,14 @@ index 0000000..0a22bc7
 +    server_prompt_cache shifted_cache(16, 4096);
 +    assert(are_lora_equal(shifted_cache.alloc(shifted, 4, 0)->prompt.lora, owner.lora));
 +    server_prompt shifted_stock;
-+    assert(!shifted_cache.has_better(shifted_stock, shifted.tokens, stock.lora));
++    assert(!shifted_cache.has_better(shifted_stock, shifted.tokens, stock.lora, 4096));
 +
 +    server_prompt_cache owner_only(16, 4096);
 +    owner_only.alloc(owner, 4, 0);
-+    assert(!owner_only.has_better(stock, owner.tokens, stock.lora));
-+    assert(!owner_only.has_better(stock, owner.tokens, reduced.lora));
++    assert(!owner_only.has_better(stock, owner.tokens, stock.lora, 4096));
++    assert(!owner_only.has_better(stock, owner.tokens, reduced.lora, 4096));
 +    server_prompt empty;
-+    assert(owner_only.has_better(empty, owner.tokens, owner.lora));
++    assert(owner_only.has_better(empty, owner.tokens, owner.lora, 4096));
 +
 +    for (float bad : { 0.0f, -1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN() }) {
 +        assert(!llama_adapter_projection_scale_valid(bad));
@@ -707,6 +707,9 @@ index 0000000..0a22bc7
 +    assert(llama_adapter_projection_scale_valid(maximum_site_scale));
 +    assert(std::isfinite(2.0f*maximum_site_scale));
 +    assert(!llama_adapter_projection_scale_valid(std::nextafter(maximum_site_scale, std::numeric_limits<float>::infinity())));
++    ggml_backend_load_all();
++    ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
++    assert(backend);
 +    for (float site_scale : { 0.5f, 1.0f, 2.997997f, 3.0f }) {
 +        assert(llama_adapter_projection_scale_valid(site_scale));
 +        for (float alpha : { 0.0f, 0.25f, 1.0f }) {
@@ -730,7 +733,7 @@ index 0000000..0a22bc7
 +        } else {
 +            auto * graph = ggml_new_graph(ctx);
 +            ggml_build_forward_expand(graph, result);
-+            assert(ggml_graph_compute_with_ctx(ctx, graph, 2) == GGML_STATUS_SUCCESS);
++            assert(ggml_backend_graph_compute(backend.get(), graph) == GGML_STATUS_SUCCESS);
 +            for (int token = 0; token < 4; ++token) {
 +                for (int channel = 0; channel < 3; ++channel) {
 +                    float expected = float(token*3+channel-3);

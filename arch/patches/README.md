@@ -1,5 +1,57 @@
 # Experimental patches
 
+## Package refresh on 2026-12-31
+
+The package uses [`7d9b57b`](https://github.com/ggml-org/llama.cpp/commit/7d9b57b782f3a37bbbae382aa725c459ff0b5705). All 38 patches apply in the order in [PKGBUILD](../PKGBUILD). The historical audits below record results against their own baselines.
+
+| Patch | Rebase details |
+| --- | --- |
+| [Dory2](model-32766-dory2.patch) | Keep the new QKV offset argument in the Gated Delta Net tests. Pass the independent key width after it. |
+| [Dory2 Vulkan](model-32766-dory2-vulkan.patch) | Keep BF16 dispatch and all three offsets. Derive the value width from the Z workgroup count and columns per workgroup so the push constants still fit in 128 bytes. |
+| [OLALA](model-33432-olala.patch) | Keep the HY V4 Next DFly and OLALA tensor maps as distinct entries. |
+| [SenseNova Loop](model-32588-sensenova-loop.patch) | Anchor the shared graph implementation to Qwen3.5. Shorter context also matched Qwen3Next and broke compilation. |
+| [FlashAlign](feat-flashalign-91ac473.patch) | Pass the context size to the prompt-cache test and compute the projection test graph through the dynamically loaded CPU backend. |
+| [GGUF round trip](fix-31845-gguf-roundtrip.patch) | Match the four dimensions serialized by the [C++ writer](https://github.com/ggml-org/llama.cpp/pull/31845). Keep exact checks on the quantized data and decoded values for both the original CLI output and its copy. |
+
+### Validation on `7d9b57b`
+
+- Replaying all 38 patches with `git apply --index` on a clean `7d9b57b` checkout produces the same Git tree (`9800139c4387604e18f997d816d23318f2a0bbba`) as the package build source, and `just verify` passes.
+- The split-package build produced `1798725690.7d9b57b-1` for `ggml`, `ggml-cuda`, `ggml-vulkan`, and `llama.cpp`.
+- `ctest` on the patched CPU test build passed 74/74. The `gguf-py` tests passed 17/17 with `LLAMA_TEST_QUANTIZE_BIN` pointing at the built `llama-quantize`, including the three CLI round trips. The 14 offline server tests passed: 11 disk-cache tests, 2 multimodal cache-reuse tests, and 1 repeated MTP request test.
+- Smoke tests of the extracted packages passed on both GPUs. The CUDA probe ran 1000 iterations of every tensor case with identical output hashes and zero Compute Sanitizer errors on each card. `GATED_DELTA_NET` passed 13/13 on CUDA0 and 20/20 on Vulkan0, and `llama-completion` produced identical `stories15M-q4_0` output on CPU, CUDA0, and Vulkan0.
+
+### CUDA shared memory addressing
+
+[fix-36388-cuda-ldmatrix.patch](fix-36388-cuda-ldmatrix.patch) follows [PR #36388 at `e75546374b5f`](https://github.com/ggml-org/llama.cpp/pull/36388/commits/e75546374b5fcbb20191cc5791e7fa031047f8a1). It uses explicit 32-bit shared-memory addresses for the eight inline PTX `ldmatrix` loads. This is a candidate mitigation for [Ada Xid 13 reports](https://github.com/ggml-org/llama.cpp/issues/36037). The upstream report includes a remaining 256-wide attention failure. A CUDA error reported after a kernel launch can originate in an earlier operation.
+
+The [CUDA probe](../tests/cuda-ldmatrix.cpp) exercises 256- and 512-wide Flash Attention with Q4_0 KV and a 3840 by 15360 Q4_K projection. It uses deterministic synthetic tensors and checks the last output of each case for finite, nonzero values. Compare builds on the same GPU, with matching GGML headers and libraries. Run from the repository root with the original and candidate library directories in `BEFORE` and `AFTER`.
+
+```sh
+work=$(mktemp -d)
+g++ -std=c++17 -O2 arch/tests/cuda-ldmatrix.cpp -o "$work/probe" \
+    -L/usr/lib/ggml -lggml-cuda -lggml-base -lggml
+export CUDA_VISIBLE_DEVICES=0 GGML_CUDA_DISABLE_GRAPHS=1
+LD_LIBRARY_PATH="$BEFORE" "$work/probe" 1000 "$work/before.bin"
+LD_LIBRARY_PATH="$AFTER" "$work/probe" 1000 "$work/after.bin"
+cmp "$work/before.bin" "$work/after.bin"
+LD_LIBRARY_PATH="$AFTER" compute-sanitizer --tool memcheck --error-exitcode 1 \
+    "$work/probe" 2 "$work/checked.bin"
+cmp "$work/after.bin" "$work/checked.bin"
+```
+
+The [server replay](../tests/gemma-cache-replay.py) uses synthetic text with the Gemma 4 12B Q4_K_M model and BF16 projector. Start a dedicated server with an empty cache for each run. Use a GPU with enough free memory for the model and set `MODEL` and `MMPROJ` to the two GGUF paths.
+
+```sh
+CUDA_VISIBLE_DEVICES=0 llama-server -m "$MODEL" --mmproj "$MMPROJ" \
+    --host 127.0.0.1 --port 48336 --device CUDA0 -ngl 999 -fa on \
+    -c 4096 -b 256 -ub 128 -t 8 -tb 8 -np 1 -ctk q4_0 -ctv q4_0 \
+    --cache-ram 1024 --reasoning off --jinja --temp 0 --repeat-penalty 1
+```
+
+Once the server is ready, run `python arch/tests/gemma-cache-replay.py --port 48336 --requests 512` in a second terminal. The script cycles through 421, 405, 575 and 444 prompt tokens including BOS. It checks that the server reuses exactly one token after the first request. The 1 GiB cache accelerates evictions and each response is capped at four tokens. The original requests and exact GPU scheduling are unknown.
+
+## Earlier audits
+
 Audit date: 2026-12-28. Source baseline: [llama.cpp master at `126f6a9`](https://github.com/ggml-org/llama.cpp/commit/126f6a93c9b2d0350522780dc2dd9430c2822c9c). Target: Ryzen 9 9950X, RTX 3060 (SM 86, 12 GB), RTX 4080 (SM 89, 16 GB), Arch Linux. The [package build profile](../build-config.sh) also emits SM 120 code. [PKGBUILD](../PKGBUILD) applies FlashAlign, the retained local correctness patches, and the newer smaller model-family patches below in order. Two previous patches, `responses-tool-completion.patch` and `shared-draft-buffers.patch`, are now upstream and were retired from the series.
 
 Name local patches after the feature, such as `feat-flashalign-91ac473.patch`. Record the upstream base, source PR or fork revision, and local verification next to each one. The checks below use each PR's full diff against the same clean upstream tree. **Applies** means a Git apply check passed. All community performance figures below came from the PR or fork authors. See the local trial for workstation build and inference results.
