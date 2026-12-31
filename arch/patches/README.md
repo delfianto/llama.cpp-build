@@ -56,6 +56,10 @@ Caveats: a live frame-extraction job (16 Python workers, load average ~220, 5.4 
 
 Next step is isolation: the bundle's pp gain on Q4_K MoE models points at #36297; the `MUL_MAT_ID`/`TOP_K` regressions need per-patch attribution before anything enters the series.
 
+## Package refresh on 2027-01-01
+
+Upstream moved to [`6ea86e8`](https://github.com/ggml-org/llama.cpp/commit/6ea86e8) (10 commits after `7d9b57b`: jinja filter fixes, Vulkan MoE-cache shaders, pixtral mmproj conversion, SYCL FA grouping). The 38-patch series applies unchanged; clean replay on `6ea86e8` yields tree `b4b860fc733dc953bb7fd13bca9006a3d1c1c4f1`. `pkgver` is `1798741199.6ea86e8`. After `just clean`, `just pkg build` produced all four split packages (`ggml`, `ggml-cuda`, `ggml-vulkan`, `llama.cpp`) with no build errors, and `just verify` passes. Not yet re-run on this baseline: CTest, gguf-py, offline server tests, extracted-package GPU smoke.
+
 ## Package refresh on 2026-12-31
 
 The package uses [`7d9b57b`](https://github.com/ggml-org/llama.cpp/commit/7d9b57b782f3a37bbbae382aa725c459ff0b5705). All 38 patches apply in the order in [PKGBUILD](../PKGBUILD). The historical audits below record results against their own baselines.
