@@ -1,6 +1,6 @@
 ---
 name: upstream-rebase
-description: Use when moving this repo's llama.cpp patch series to a new upstream master or commit. Covers fetching/recording the new baseline, replaying the flat patch series in an isolated tree, resolving conflicts while preserving documented local fixes, retiring patches that upstream mainlined, updating PKGBUILD checksums/.SRCINFO/ledger/docs, and running the correctness gate. Trigger phrases: sync upstream, rebase patches, refresh package, conflict in arch/patches, retire patch, upstream bumped.
+description: "Use when moving this repo's llama.cpp patch series to a new upstream master or commit. Covers fetching/recording the new baseline, replaying the flat patch series in an isolated tree, resolving conflicts while preserving documented local fixes, retiring patches that upstream mainlined, updating PKGBUILD checksums/.SRCINFO/ledger/docs, and running the correctness gate. Trigger phrases: sync upstream, rebase patches, refresh package, conflict in arch/patches, retire patch, upstream bumped."
 ---
 
 # Upstream rebase / patch-series refresh

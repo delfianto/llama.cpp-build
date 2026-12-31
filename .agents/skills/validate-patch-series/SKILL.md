@@ -1,6 +1,6 @@
 ---
 name: validate-patch-series
-description: Use when proving a patch series, rebase, or build change is correct on this repo. Runs and interprets the metadata check, clean patch replay, CPU CTest suite, gguf-py pytest suite, offline llama-server tests, and extracted-package GPU smoke tests, with exact pass criteria and reporting rules. Trigger phrases: run correctness tests, validate levels, run ctest, run package smoke, test the build, verify results.
+description: "Use when proving a patch series, rebase, or build change is correct on this repo. Runs and interprets the metadata check, clean patch replay, CPU CTest suite, gguf-py pytest suite, offline llama-server tests, and extracted-package GPU smoke tests, with exact pass criteria and reporting rules. Trigger phrases: run correctness tests, validate levels, run ctest, run package smoke, test the build, verify results."
 ---
 
 # Validate the patch series / build (correctness gate)

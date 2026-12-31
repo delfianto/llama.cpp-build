@@ -1,6 +1,6 @@
 ---
 name: perf-and-model-hunting
-description: Use when looking for new performance patches or new model support to add to this llama.cpp build. Perf: triage upstream PRs/commits and watchlists, trial patches in an isolated tree, run interleaved A/B/B/A benchmarks and GPU correctness gates, integrate or reject with evidence. Models: check whether upstream supports a Hugging Face model, classify converter-only alias vs new C++ architecture vs backend work, and check local feasibility. Trigger phrases: find performance patches, try this PR, add model support, does upstream support model X, benchmark a patch, hunt for wins.
+description: "Use when looking for new performance patches or new model support to add to this llama.cpp build. Perf: triage upstream PRs/commits and watchlists, trial patches in an isolated tree, run interleaved A/B/B/A benchmarks and GPU correctness gates, integrate or reject with evidence. Models: check whether upstream supports a Hugging Face model, classify converter-only alias vs new C++ architecture vs backend work, and check local feasibility. Trigger phrases: find performance patches, try this PR, add model support, does upstream support model X, benchmark a patch, hunt for wins."
 ---
 
 # Hunting for performance patches and model support

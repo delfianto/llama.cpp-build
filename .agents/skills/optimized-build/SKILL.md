@@ -1,6 +1,6 @@
 ---
 name: optimized-build
-description: Use when building the optimized Arch split packages or a quick incremental test build for this machine (Ryzen 9950X Zen 5 + RTX 4080 SM89 + RTX 3060 SM86 + Vulkan). Covers build profile facts, GPU/live-env safety checks, latest-upstream vs pinned-commit builds without moving the shared mirror, incremental CMake iteration, job pressure, and post-build verification. Trigger phrases: build packages, optimized build, makepkg, rebuild with patches, pinned build, BUILD_JOBS.
+description: "Use when building the optimized Arch split packages or a quick incremental test build for this machine (Ryzen 9950X Zen 5 + RTX 4080 SM89 + RTX 3060 SM86 + Vulkan). Covers build profile facts, GPU/live-env safety checks, latest-upstream vs pinned-commit builds without moving the shared mirror, incremental CMake iteration, job pressure, and post-build verification. Trigger phrases: build packages, optimized build, makepkg, rebuild with patches, pinned build, BUILD_JOBS."
 ---
 
 # Optimized builds (llama.cpp split packages)
