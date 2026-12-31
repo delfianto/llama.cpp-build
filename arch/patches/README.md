@@ -1,5 +1,61 @@
 # Experimental patches
 
+## Patch hunting trial on 2027-01-01 (14-candidate bundle, not integrated)
+
+An isolated trial at the `7d9b57b` pin + the 38-patch series. Nothing below is in the package series. Baseline and candidate were built from the same tree with the `arch/build-config.sh` profile except Vulkan off, `GGML_BACKEND_DL=OFF`, `LLAMA_BUILD_TESTS=ON` (LTO on). Trees: `/tmp/opencode/hunt-base` (baseline), `/tmp/opencode/rebase` (candidate, commit `9d8529e`). Builds: `/var/tmp/eni-trial/build-{base,cand}`. Combined candidate diff: `/tmp/opencode/candidate-combined.patch`.
+
+### Candidates and rebase results
+
+| PR | Tip inspected | Result on patched tree | Notes |
+| --- | --- | --- | --- |
+| [#36409](https://github.com/ggml-org/llama.cpp/pull/36409) | `a097e9b86ae0` (draft) | applies (local guard fix) | ptxas `-O1` for `ncols1_8-ncols2_8` on sm_89. The PR guard `(^|;)(89|sm_89)(;|$)` does not match our `86-real;89-real;120`; local version matches `(sm_)?89(-real|-virtual)?`. Confirmed active: exactly one TU gets `-Xptxas -O1`. |
+| [#36110](https://github.com/ggml-org/llama.cpp/pull/36110) | `95101c02bd5d` | applies | CPU F32 ADD chain fusion (MoE expert sum). CPU timing not measured (host was busy with a live frame-extraction job). |
+| [#36431](https://github.com/ggml-org/llama.cpp/pull/36431) | `cd505fe4244d` (draft) | applies (merged with #36164, #36297) | 32-bit expert-offset widening in MMVQ/MMQ. Merged by hand: mmvq row-offset helper uses `int64_t`, MMQ MoE `offset_x` is `int64_t`. |
+| [#36079](https://github.com/ggml-org/llama.cpp/pull/36079) | `bab8bc4bb7cc` | applies | q8_0→f16 convert OOB read; covered by correctness only. |
+| [#36363](https://github.com/ggml-org/llama.cpp/pull/36363) | `0784e272ac6d` | applies | Vectorized `moe_weighted_reduction`. |
+| [#36265](https://github.com/ggml-org/llama.cpp/pull/36265) | `abe06e053bb8` | applies | Sliding window in fused SSM convolution (Qwen hybrids). Model-level check not run. |
+| [#36437](https://github.com/ggml-org/llama.cpp/pull/36437) | `bb777d7a323c` | applies | CPU `MUL_MAT_ID` workspace size. Timing not measured. |
+| [#36394](https://github.com/ggml-org/llama.cpp/pull/36394) | `da489b33a831` | applies | Fused single-block radix `TOP_K`. |
+| [#36372](https://github.com/ggml-org/llama.cpp/pull/36372) | `5b5a4a7445ae` | applies | DFlash2 candidate selection on CPU when `lm_head` is split. Not exercised (no DFlash setup run). |
+| [#36172](https://github.com/ggml-org/llama.cpp/pull/36172) | `5676741f4f9c` | applies | Aligned 32-bit MXFP4 loads in MMVQ/MMQ. |
+| [#36331](https://github.com/ggml-org/llama.cpp/pull/36331) | `f2d9df75f4d7` | applies | Few-row MMQ for IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS. |
+| [#36164](https://github.com/ggml-org/llama.cpp/pull/36164) | `9fe1d3502364` | rebased (fuzz) | MMVQ partial-block row reuse. Content identical to the PR diff; merged with #36431's 64-bit offsets. |
+| [#36297](https://github.com/ggml-org/llama.cpp/pull/36297) | `2832dfb1f186` | rebased (fuzz) | MMQ kernel for Q4_K/Q5_K MoE experts. Content identical to the PR diff; merged with #36431's `int64_t` offset in the tile iterator. |
+| [#33283](https://github.com/ggml-org/llama.cpp/pull/33283) | `c640b83a6f11` | rebased by hand | `--moe-cache-split`. The PR predates upstream's `host_size`/`--moe-cache-fit`; rebuilt on the current `llama_moe_cache` ctor and `common_moe_cache_fit` weight function, docs and `test-arg-parser` cases updated. |
+
+### Not rebased
+
+- **#36130** (`a59270b91846`, AVX-512 IQ2_XXS/IQ2_S): redundant with our `perf-33331`, which already installs AVX-512 VNNI paths for those two kernels. Bluntly stacking would put two AVX-512 implementations in the same `#if` branch. Needs an implementation-swap A/B, not a rebase.
+- **#36016** (`7352b7d549de`, shared expert gate / GDN norm / SILU-SCALE fusions): its diff creates `mm-small-m.cu/.cuh` from scratch, but upstream merged #36014 and that file now exists with a different implementation (384 vs 499 lines). Requires a kernel-level merge, not mechanical conflict resolution.
+
+### Correctness (candidate)
+
+- `test-arg-parser`: all tests OK (includes new `--moe-cache-split` cases).
+- `test-backend-ops test -b CUDA0/CUDA1 -o MUL_MAT_ID,TOP_K,SSM_CONV,CPY,MUL_MAT`: all passed on both the 4080 and the 3060.
+- `cuda-ldmatrix` probe, 15 cases (n in {16,55,128,4,1} × depth {256,512,0}), 1000 iterations: byte-identical to baseline on the 4080, no failures.
+- `compute-sanitizer --tool memcheck`: 0 errors on the 4080.
+
+### Performance (measured on an otherwise idle machine unless noted)
+
+Kernel-level (`test-backend-ops perf`, RTX 3060, 4080 busy at the time so replay later):
+
+- `TOP_K`: 197 shared cases, candidate faster on 127 (>3%) and slower on 9 (>3%), median 1.72×; worst regressions are `ne=[32768,1,1,1],k=2048` (12.5 → 26.1 µs) and `ne=[1000,2,1,1],k=16` (24.0 → 34.5 µs).
+- `MUL_MAT_ID`: two repeats, median 1.00×; consistent 1.5–1.6× wins on `q4_K` shared-gate shapes (`n_mats=256/128, n=4/256`), and some `q6_K`/`iq2_xs` shapes 10–15% slower in both repeats (e.g. `q6_K, n_mats=128, n=512`: 1074 → 1207 µs). Needs isolation before any of these are accepted.
+
+End-to-end (`llama-bench`, `-lm none`, interleaved A/B/B/A, 2 runs each side):
+
+| Model / placement | pp | tg |
+| --- | --- | --- |
+| MiniCPM5-15B-A2.5B Q4_K_M, RTX 3060 | base 3290 → cand 3717 t/s (+12.9%, tight) | 122.3 → 120.2 t/s (−1.7%, tight) |
+| MiniCPM5-15B-A2.5B Q4_K_M, RTX 4080 | base 11114 → cand 12091 t/s (+8.8%) | 228.6 → 228.5 t/s (flat) |
+| Ornith-1.5-35B-A3B Q4_K_M, 4080+3060 split | pp2048: 5646 → 6579 t/s (+16.5%, tight); pp512 unstable | 134.8 → 133.9 t/s (−0.7%) |
+
+CPU-only follow-up (2027-01-01, `CUDA_VISIBLE_DEVICES=""`, `-ngl 0 -t 16 -lm none`): MiniCPM5-15B-A2.5B Q4_K_M at pp512 320 t/s base vs 316 t/s cand, tg128 26.1 t/s base (24.6/27.5) vs 27.7 t/s cand (27.2/28.2) — no regression from the CPU patches (#36110, #36437); the delta is within host noise (background load average 23–25 during the run).
+
+Caveats: a live frame-extraction job (16 Python workers, load average ~220, 5.4 GiB on the 4080) ran during much of the session; short pp512 runs on the 21 GiB dual-GPU model were bimodal on both builds, so only the pp2048 and tight pp512 numbers are quoted. #36265 model-level behaviour and #36372 DFlash were not timed.
+
+Next step is isolation: the bundle's pp gain on Q4_K MoE models points at #36297; the `MUL_MAT_ID`/`TOP_K` regressions need per-patch attribution before anything enters the series.
+
 ## Package refresh on 2026-12-31
 
 The package uses [`7d9b57b`](https://github.com/ggml-org/llama.cpp/commit/7d9b57b782f3a37bbbae382aa725c459ff0b5705). All 38 patches apply in the order in [PKGBUILD](../PKGBUILD). The historical audits below record results against their own baselines.
